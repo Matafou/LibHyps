@@ -11,18 +11,16 @@ synopsis: "Hypotheses manipulation library"
 homepage: "https://github.com/Matafou/LibHyps"
 dev-repo: "git+https://github.com/Matafou/LibHyps.git"
 bug-reports: "https://github.com/Matafou/LibHyps/issues"
-doc: "https://github.com/Matafou/LibHyps/blob/master/Demo/demo.v"
+doc: "https://github.com/Matafou/LibHyps/blob/master/tests/demo.v"
 license: "MIT"
 
 build: [
   ["./configure.sh"]
-  [make lib "-j%{jobs}%"]
+  [make "-j%{jobs}%"]
 ]
 
 run-test: [
-  ["./configure.sh"]
-  [make lib "-j%{jobs}%"]
-  [make tests ]
+  [make "tests"]
 ]
 
 install: [make "install"]
