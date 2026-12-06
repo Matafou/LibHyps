@@ -1,0 +1,139 @@
+# `especialize` And `assert premise`
+
+## Overview
+
+Suppose a hypothesis has the following type:
+
+```rocq
+H : forall x y z,
+      P x -> Q y -> R x y -> C x y z
+```
+
+`especialize H at 2` asks for a proof of the second non-dependent premise,
+here `Q y`, then replaces `H` with its specialized version:
+
+```rocq
+H : forall x y z, P x -> R x y -> C x y z
+```
+
+Variables not listed with `with` remain quantified in the generated
+subgoals. Variables listed with `with` become existential variables.
+
+## Main Syntax
+
+### Specialize A Premise By Number
+
+```rocq
+especialize H at 2.
+especialize H at 1,2.
+```
+
+Numbers count non-dependent premises, that is, products of the form
+`A -> B`. Dependent products `forall x : T, ...` are used for typing and are
+not counted as premises.
+
+### Specialize All Premises
+
+```rocq
+especialize H at *.
+```
+
+### Specialize Up To A Premise
+
+```rocq
+especialize H until 2.
+```
+
+This form creates subgoals for all non-dependent premises up to and
+including the second one.
+
+### Turn Selected Variables Into Evars
+
+```rocq
+especialize H at 2 with y.
+especialize H at 1,2 with x,y.
+especialize H with x,y at *.
+especialize H until 2 with x,y.
+```
+
+Names after `with` must follow the order of quantifiers in the hypothesis.
+Variables not listed remain quantified in the subgoals and in the
+specialized hypothesis.
+
+### Work On A Copy
+
+```rocq
+especialize H at 2 as H2.
+especialize H at 2 with y as H2.
+especialize H at * as H_all.
+especialize H until 2 as H_until.
+```
+
+With `as`, `H` is kept unchanged and the specialized version is placed in a
+new hypothesis. `as ?` asks LibHyps to choose a fresh name.
+
+Without `as`, if `H` is a hypothesis from the context, it is replaced by its
+specialized version.
+
+## Complete Example
+
+```rocq
+Require Import Arith.
+Require Import LibHyps.LibHyps.
+
+Lemma example_especialize :
+  forall x : nat,
+    (forall u v : nat, v = 0 -> u = v -> x = x) -> True.
+Proof.
+  intros x H.
+  especialize H at 2 with u,v.
+  - reflexivity.
+  exact I.
+Qed.
+```
+
+After `especialize H at 2 with u,v`, the generated subgoal corresponds to
+`?u = ?v`. Once this subgoal is solved, `H` no longer contains that premise.
+
+## `assert premise`
+
+`assert premise` builds a goal derived from one or more premises without
+specializing the source hypothesis.
+
+```rocq
+assert premise 2 of H.
+assert premise 2 of H as h.
+assert premise 2 of H with u,v as h.
+assert premise 1 -> 2 of H with u,v as h.
+```
+
+The `1 -> 2` form builds a goal where the first premise is kept as an
+assumption for proving the second. This is useful when you want to prepare a
+proof before deciding how to apply it.
+
+Example:
+
+```rocq
+Lemma example_assert_premise :
+  forall x : nat,
+    (forall u v : nat, v = 0 -> v = 0 -> x = x) -> True.
+Proof.
+  intros x H.
+  assert premise 1 -> 2 of H with u,v as h.
+  - intro h_v0.
+    exact h_v0.
+  exact I.
+Qed.
+```
+
+## Caveats
+
+- `especialize` is intended for forward reasoning on heavily quantified
+  hypotheses or lemmas.
+- Numeric lists are sorted internally, but variables passed with `with` must
+  follow quantifier order.
+- If a variable is not listed with `with`, it remains quantified; this avoids
+  many unexpected failures, but can produce a subgoal that is too general.
+- If the target is not a hypothesis from the context, use an `as name`
+  variant to keep the result.
+
