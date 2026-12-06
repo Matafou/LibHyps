@@ -1,4 +1,4 @@
--R . LibHyps
+-Q . LibHyps
 -arg -w
 -arg -deprecated-since-9.0
 

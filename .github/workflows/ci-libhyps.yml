@@ -40,5 +40,12 @@ jobs:
           opam_file: 'rocq-libhyps.opam'
           custom_image: ${{ matrix.image }}
           export: 'OPAMWITHTEST'  # space-separated list of variables
+          # Runs after "opam install" of the package and before its
+          # removal: checks that the installed library loads with the
+          # expected logical names (Require LibHyps.LibHyps, etc.).
+          after_script: |
+            startGroup "Test installed package"
+              ./tests/installed/test_installed.sh
+            endGroup
 
 
