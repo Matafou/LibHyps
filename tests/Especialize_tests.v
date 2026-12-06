@@ -851,3 +851,34 @@ Proof.
   exact I.
 Qed.
 
+
+(* Regression tests for the fix-especialize branch. *)
+Lemma test_espec_star_as_auto: (forall n m:nat, n > 0 -> m > 0 -> n = m) -> True.
+Proof.
+  intros H.
+  (* "as ?" must produce a name derived from H, in both orders. *)
+  especialize H with n at * as ?;
+    [ admit | admit | match type of H_spec_ with forall m : nat, _ = m => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  especialize H at * with n as ?;
+    [ admit | admit | match type of H_spec_ with forall m : nat, _ = m => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  (* "with" before "until" is accepted. *)
+  especialize H with n until 1 as h;
+    [ admit | match type of h with forall m : nat, m > 0 -> _ = m => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  exact I.
+Abort.
+
+Lemma test_espec_errors: (forall n m:nat, n > 0 -> m > 0 -> n = m) -> True.
+Proof.
+  intros H.
+  Fail especialize H with p at 1.   (* no such variable *)
+  Fail especialize H with m,n at 1. (* variables not in order *)
+  Fail especialize H at 3.          (* only 2 premises *)
+  Fail especialize H until 3.
+  Fail especialize H at 0.          (* numbers start at 1 *)
+  Fail especialize H at 2,2.        (* duplicate *)
+  Fail assert premise 0 of H.
+  exact I.
+Qed.

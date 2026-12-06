@@ -134,6 +134,9 @@ Goal True.
 
 Local Ltac2 backtrack (msg:string) := Control.zero (Tactic_failure (Some (fprintf "Backtrack: %s" msg))).
 Local Ltac2 invalid_arg (msg:string) := Control.throw (Invalid_argument (Some (Message.of_string msg))).
+(* Errors due to the user's arguments: not catchable by backtracking. *)
+Local Ltac2 user_error (msg:message) :=
+  Control.throw (Tactic_failure (Some (Message.concat (Message.of_string "especialize: ") msg))).
 
 Local Ltac2 mk_evar ename typ :=
   let tac := ltac1:(ename typ|- evar (ename:typ)) in
@@ -254,6 +257,14 @@ Local Ltac2 rec refine_hd (only_premis:bool) (h:ident)
       match ldirectarg,lnameargs,lnumargs with
       | [],[],[] => exact $hc
       | [],[],[SubGoalAtAll] => exact $hc
+      (* Some arguments were not consumed. n is the number of premises of the hyp. *)
+      | [], namearg :: _, _ =>
+          let nme := match namearg with SubGoalAtName nme => nme | EvarAtName nme _ => nme end in
+          user_error (fprintf "no variable named %I (left) in the hypothesis. Note that variables must be given in their order of appearance." nme)
+      | [], [], SubGoalAtNum i :: _ =>
+          user_error (fprintf "premise %i does not exist (the hypothesis has %i non-dependent premises)." i n)
+      | [], [], SubGoalUntilNum i :: _ =>
+          user_error (fprintf "premise %i does not exist (the hypothesis has %i non-dependent premises)." i n)
       | _ => invalid_arg "Not a product (others)"
       end
   end
@@ -302,7 +313,7 @@ Local Ltac2 rec refine_hd (only_premis:bool) (h:ident)
                      then if Int.equal newn num
                           then refine_hd only_premis h [SubGoal] lnameargs lnumargs' n
                           else backtrack "refine_hd_num: SubGoalAtNum,nodep"
-                     else invalid_arg "Did you not order the evar numbers?"
+                     else user_error (fprintf "premise %i could not be used (already consumed by a 'with' clause?)." num)
             | SubGoalUntilNum num =>
                 if is_dep_prod th
                 then backtrack "refine_hd_num: SubGoalUntilNum, dep"
@@ -419,10 +430,31 @@ Local Ltac2 evatname_from_lid (li:ident list): namearg list :=
 Local Ltac2 sguntilnum_from_lid (li:int list): numarg list :=
   List.map (fun i => SubGoalUntilNum i) li.
 
+(* Premise numbers given by the user: >= 1 and no duplicates. *)
+Local Ltac2 check_premise_numbers (li:int list) : unit :=
+  List.iter (fun i => if Int.lt i 1
+                      then user_error (fprintf "premise numbers start at 1 (got %i)." i)
+                      else ()) li;
+  let rec check_dup l :=
+    match l with
+    | i :: l' =>
+        match l' with
+        | j :: _ =>
+            if Int.equal i j
+            then user_error (fprintf "premise %i is given twice." i)
+            else check_dup l'
+        | [] => ()
+        end
+    | [] => ()
+    end in
+  check_dup (List.sort Int.compare li).
+
 Local Ltac2 espec_at_using_ltac1_gen (h:constr) (li:int list) (occsevar:ident list) (newH: ident) (replaceb:bool):unit :=
   if Bool.and (Bool.neg (is_var h)) replaceb
   then Control.zero (Tactic_failure (Some (fprintf "You must provide a name with 'as'.")))
-  else espec_gen h (evatname_from_lid occsevar) (sgatnum_from_lint li) newH replaceb.
+  else
+    check_premise_numbers li;
+    espec_gen h (evatname_from_lid occsevar) (sgatnum_from_lint li) newH replaceb.
 
 Local Ltac2 espec_until_using_ltac1_gen (h:constr) (li:int list) (occsevar:ident list) (newH: ident) (replaceb:bool) (atAll:bool):unit :=
   (* FIXME: we should also refuse when a section variables is given. *)
@@ -430,12 +462,14 @@ Local Ltac2 espec_until_using_ltac1_gen (h:constr) (li:int list) (occsevar:ident
   then
     Control.zero (Tactic_failure (Some (fprintf "You must provide a name with 'as'.")))
   else
+    check_premise_numbers li;
     let c1 := if atAll then [SubGoalAtAll] else sguntilnum_from_lid li in
     espec_gen h (evatname_from_lid occsevar) c1 newH replaceb.
 
 (* Create a new subgoal, based ont the ith dependent premise of h.
    named newH. Creating occsevar on the fly.*)
 Local Ltac2 eprem_at_using_ltac1_gen (h:constr) (i:int) (occsevar:ident list) (newH: ident):unit :=
+  check_premise_numbers [i];
   let lid' := evatname_from_lid occsevar in
   epremis_gen h lid' (SubGoalAtNum i) newH.
 
@@ -674,13 +708,19 @@ Tactic Notation "especialize" constr(h) "with"  ne_ident_list_sep(levars,",") "a
 
 Tactic Notation "especialize" constr(h) "with"  ne_ident_list_sep(levars,",") "at" "*" "as" "?" :=
     let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false true) in
+    let dummy_id := gen_hyp_name h in
+    let li := dummy_term in
+    tac h li levars ident:(dummy_id).
+
+Tactic Notation "especialize" constr(h) "at" "*" "with"  ne_ident_list_sep(levars,",") "as" "?" :=
+    let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false true) in
+    let dummy_id := gen_hyp_name h in
     let li := dummy_term in
     tac h li levars ident:(dummy_id).
 
 Tactic Notation "especialize" constr(h) "at" "*" "as" ident(newH) :=
     let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false true) in
     let levars := dummy_term in       (* something that is not a list. *)
-    let dummy_id := gen_hyp_name h in
     let li := dummy_term in
     tac h li levars newH.
 
@@ -703,15 +743,7 @@ Tactic Notation "especialize" constr(h) "until" ne_integer_list_sep(li,",") "wit
   let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false false) in
   tac h li levars newH.
 
-(* Strangely putting "with" before "until" is not recognized at
-   parsing. Probably because "until" is not a keyword.
-   Error: Syntax error: [ltac_use_default] expected after [tactic] (in
-   [tactic_command]). *)
- Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") "as" ident(newH) :=
-  let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false false) in
-  tac h li levars newH.
-
- Tactic Notation "especialize" constr(h) "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") "as" ident(newH) :=
   let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false false) in
   tac h li levars newH.
 
@@ -726,32 +758,27 @@ Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "un
   tac h li levars ident:(nme).
 
 
-(* "with" must be first, probably because it is not a keyword: *)
 Tactic Notation "especialize" constr(h) "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") :=
   let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH true false) in
   let nme := gen_hyp_name h in
   tac h li levars ident:(nme).
 
-(* "with" must be first, probably because it is not a keyword: *)
 Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") :=
   let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH true false) in
   let nme := gen_hyp_name h in
   tac h li levars ident:(nme).
 
-(* "with" must be first, probably because it is not a keyword: *)
 Tactic Notation "especialize" constr(h) "until" ne_integer_list_sep(li,",") "as"  ident(newH) :=
   let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false false) in
   let levars := dummy_term in
   tac h li levars ident:(newH).
 
-(* "with" must be first, probably because it is not a keyword: *)
 Tactic Notation "especialize" constr(h) "until" ne_integer_list_sep(li,",") "as"  "?" :=
   let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false false) in
   let nme := gen_hyp_name h in
   let levars := dummy_term in
   tac h li levars ident:(nme).
 
-(* "with" must be first, probably because it is not a keyword: *)
 Tactic Notation "especialize" constr(h) "until" ne_integer_list_sep(li,",") :=
   let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH true false) in
   let nme := gen_hyp_name h in
