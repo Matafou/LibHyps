@@ -48,6 +48,13 @@ Section DemoEspecialize.
   Abort.
 
   Goal True.
+    (* All together: v is instantiated with 1, u becomes an evar, and
+       premise 2 (?u+1 = 1) becomes a subgoal. *)
+    especialize H (v:=1) at 2 with u.
+    Show 2. (* H : 1+t = 1 -> ?u = 1 -> 1+x = z+y *)
+  Abort.
+
+  Goal True.
     especialize H until 2 with u,v. (* Creates subgoals for the 2 first hyps and specialize *)
     Show 3.
   Abort.
