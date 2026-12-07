@@ -892,6 +892,10 @@ Proof.
   Fail especialize H until 3.
   Fail especialize H at 0.          (* numbers start at 1 *)
   Fail especialize H at 2,2.        (* duplicate *)
+  (* errors can be caught *)
+  try especialize H at 3.
+  try assert premise 3 of H.
+  first [ especialize H at 3 | idtac ].
   Fail assert premise 0 of H.
   Fail assert premise 2 -> 1 of H.  (* not increasing *)
   Fail assert premise 3 of H.

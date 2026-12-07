@@ -14,6 +14,8 @@
 - `especialize H (x:=v) (y:=w) ...` instantiates variables directly (up
   to 5).
 - `especialize`: the variables after `with` can be given in any order.
+- `especialize`, `assert premise`: errors are explicit and prefixed by
+  the name of the tactic; they can be caught by `try`, `first`, etc.
 
 # Changes from 4 to 5.0
 

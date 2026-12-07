@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Generate the Ltac1 notations of especialize and assert premise.
 
-Usage: resources/gen_especialize_notations.py [FILE]
+Usage: resources/gen_especialize_notations.py [--check] [FILE]
 
 Rewrites, in FILE (default: LibHyps/Especialize.v), the region between
 the lines "(* BEGIN GENERATED NOTATIONS *)" and
-"(* END GENERATED NOTATIONS *)".
+"(* END GENERATED NOTATIONS *)". With --check, FILE is not modified:
+the script fails if this region is not up to date.
 
 Tactic Notation cannot express optional or repeated groups, so we
 generate one notation per combination of:
@@ -129,7 +130,10 @@ END = "(* END GENERATED NOTATIONS *)\n"
 
 
 def main():
-    path = sys.argv[1] if len(sys.argv) > 1 else "LibHyps/Especialize.v"
+    args = sys.argv[1:]
+    check = "--check" in args
+    args = [a for a in args if a != "--check"]
+    path = args[0] if args else "LibHyps/Especialize.v"
     with open(path) as f:
         text = f.read()
     if text.count(BEGIN) != 1 or text.count(END) != 1:
@@ -137,8 +141,13 @@ def main():
     before, rest = text.split(BEGIN)
     _, after = rest.split(END)
     body = "\n".join(premise_notations() + especialize_notations())
+    new = before + BEGIN + body + END + after
+    if check:
+        if new != text:
+            sys.exit(f"{path}: the generated notations are not up to date, run 'make notations'.")
+        return
     with open(path, "w") as f:
-        f.write(before + BEGIN + body + END + after)
+        f.write(new)
 
 
 if __name__ == "__main__":

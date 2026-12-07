@@ -117,9 +117,12 @@ Abort.
 (* Internal errors. *)
 Local Ltac2 invalid_arg (msg:string) := Control.throw (Invalid_argument (Some (Message.of_string msg))).
 
-(* Errors due to the user's arguments: not catchable by backtracking. *)
-Local Ltac2 user_error (msg:message) :=
-  Control.throw (Tactic_failure (Some (Message.concat (Message.of_string "especialize: ") msg))).
+(* Errors due to the user's arguments. They can be caught by "try",
+   "first", etc. who: the name of the tactic, "especialize" or "assert
+   premise". *)
+Local Ltac2 user_error (who:string) (msg:message) :=
+  Control.zero (Tactic_failure (Some (Message.concat (Message.of_string who)
+                                         (Message.concat (Message.of_string ": ") msg)))).
 
 (* * Phase 1: binders of a type *)
 
@@ -176,14 +179,14 @@ Local Ltac2 rec remove_ident (x:ident) (l:ident list) : ident list option :=
    of premises of the hypothesis. *)
 Local Ltac2 check_plan (s:spec) (total:int) (names:ident list) (used:int list) : unit :=
   (match names with
-   | x :: _ => user_error (fprintf "no variable named %I in the hypothesis." x)
+   | x :: _ => user_error "especialize" (fprintf "no variable named %I in the hypothesis." x)
    | [] => ()
    end);
   let check_used k :=
     if List.mem Int.equal k used then ()
     else if Int.gt k total
-    then user_error (fprintf "premise %i does not exist (the hypothesis has %i non-dependent premises)." k total)
-    else user_error (fprintf "premise %i is already instantiated by 'with'." k) in
+    then user_error "especialize" (fprintf "premise %i does not exist (the hypothesis has %i non-dependent premises)." k total)
+    else user_error "especialize" (fprintf "premise %i is already instantiated by 'with'." k) in
   match s.(prems) with
   | AtNums l => List.iter check_used l
   | Until m => if Int.gt m total then check_used m else ()
@@ -335,37 +338,37 @@ Local Ltac2 instantiated_premises (tel:binder_info list) (names:ident list) : in
    instantiations (of the variables names, tel being the binders of the
    hypothesis). shift_premise translates the number k for the hypothesis
    after them. If strict, the k-th premise must not be instantiated. *)
-Local Ltac2 shift_premise (tel:binder_info list) (names:ident list) (strict:bool) (k:int) : int :=
+Local Ltac2 shift_premise (who:string) (tel:binder_info list) (names:ident list) (strict:bool) (k:int) : int :=
   let gone := instantiated_premises tel names in
   let total := nb_premises tel in
   (if Int.gt k total
-   then user_error (fprintf "premise %i does not exist (the hypothesis has %i non-dependent premises)." k total)
+   then user_error who (fprintf "premise %i does not exist (the hypothesis has %i non-dependent premises)." k total)
    else ());
   (if Bool.and strict (List.mem Int.equal k gone)
-   then user_error (fprintf "premise %i is instantiated directly." k)
+   then user_error who (fprintf "premise %i is instantiated directly." k)
    else ());
   Int.sub k (List.length (List.filter (fun m => Int.le m k) gone)).
 
 Local Ltac2 renumber (tel:binder_info list) (names:ident list) (p:premises) : premises :=
   match p with
-  | AtNums l => AtNums (List.map (shift_premise tel names true) l)
-  | Until m => Until (shift_premise tel names false m)
+  | AtNums l => AtNums (List.map (shift_premise "especialize" tel names true) l)
+  | Until m => Until (shift_premise "especialize" tel names false m)
   | All => All
   end.
 
 Local Ltac2 bind_name (b:ident * constr) : ident := match b with (x, _) => x end.
 
 (* A variable cannot be both instantiated and given after "with". *)
-Local Ltac2 check_binds (binds:(ident * constr) list) (cited:ident list) : unit :=
+Local Ltac2 check_binds (who:string) (binds:(ident * constr) list) (cited:ident list) : unit :=
   List.iter (fun b =>
                let x := bind_name b in
                if List.mem Ident.equal x cited
-               then user_error (fprintf "%I is both instantiated and given after 'with'." x)
+               then user_error who (fprintf "%I is both instantiated and given after 'with'." x)
                else ()) binds.
 
 Local Ltac2 espec_gen (h:constr) (binds:(ident * constr) list) (s:spec) (tmp:ident) (name:ident) (replaceb:bool) :=
   let name_of := bind_name in
-  check_binds binds (s.(evars));
+  check_binds "especialize" binds (s.(evars));
   match binds with
   | [] => espec_gen_noinst h s tmp name replaceb
   | _ :: _ =>
@@ -390,9 +393,9 @@ Local Ltac2 espec_gen (h:constr) (binds:(ident * constr) list) (s:spec) (tmp:ide
   end.
 
 (* Premise numbers given by the user: >= 1 and no duplicates. *)
-Local Ltac2 check_premise_numbers (li:int list) : unit :=
+Local Ltac2 check_premise_numbers (who:string) (li:int list) : unit :=
   List.iter (fun i => if Int.lt i 1
-                      then user_error (fprintf "premise numbers start at 1 (got %i)." i)
+                      then user_error who (fprintf "premise numbers start at 1 (got %i)." i)
                       else ()) li;
   let rec check_dup l :=
     match l with
@@ -400,7 +403,7 @@ Local Ltac2 check_premise_numbers (li:int list) : unit :=
         match l' with
         | j :: _ =>
             if Int.equal i j
-            then user_error (fprintf "premise %i is given twice." i)
+            then user_error who (fprintf "premise %i is given twice." i)
             else check_dup l'
         | [] => ()
         end
@@ -431,7 +434,7 @@ Local Ltac2 Type prem_action := [
 Local Ltac2 plan_premise (cited:ident list) (kept:int list) (final:int) (tel:binder_info list) : prem_action list :=
   let total := nb_premises tel in
   (if Int.gt final total
-   then user_error (fprintf "premise %i does not exist (the hypothesis has %i non-dependent premises)." final total)
+   then user_error "assert premise" (fprintf "premise %i does not exist (the hypothesis has %i non-dependent premises)." final total)
    else ());
   let rec go tel names :=
     match tel with
@@ -442,7 +445,7 @@ Local Ltac2 plan_premise (cited:ident list) (kept:int list) (final:int) (tel:bin
             if Int.equal k final
             then
               ((match names with
-                | x :: _ => user_error (fprintf "no variable named %I before premise %i." x final)
+                | x :: _ => user_error "assert premise" (fprintf "no variable named %I before premise %i." x final)
                 | [] => ()
                 end);
                [PFinal])
@@ -515,7 +518,7 @@ Local Ltac2 rec inst_evars (t:constr) (marks:ident option list) (depth:int) : co
               let typ := Constr.Binder.type bnd in
               if Unsafe.noccur_between 1 depth typ
               then inst_evars (Unsafe.substnl [new_evar x typ] 0 body) marks' depth
-              else user_error (fprintf "cannot turn %I into an evar, its type depends on a quantified variable." x)
+              else user_error "assert premise" (fprintf "cannot turn %I into an evar, its type depends on a quantified variable." x)
           end
       | _ => invalid_arg "inst_evars: not a product, please report."
       end
@@ -524,13 +527,13 @@ Local Ltac2 rec inst_evars (t:constr) (marks:ident option list) (depth:int) : co
 (* assert premise nums of h binds with cited as name. *)
 Local Ltac2 assert_premise (h:constr) (binds:(ident * constr) list) (nums:int list)
   (cited:ident list) (name:ident) : unit :=
-  check_premise_numbers nums;
+  check_premise_numbers "assert premise" nums;
   (if List.equal Int.equal nums (List.sort Int.compare nums) then ()
-   else user_error (fprintf "in 'assert premise i -> j', premise numbers must be increasing."));
-  check_binds binds cited;
+   else user_error "assert premise" (fprintf "premise numbers in 'i -> j' must be increasing."));
+  check_binds "assert premise" binds cited;
   Control.enter (fun () =>
     let tel := telescope (Constr.type h) in
-    let nums := List.map (shift_premise tel (List.map bind_name binds) true) nums in
+    let nums := List.map (shift_premise "assert premise" tel (List.map bind_name binds) true) nums in
     let t :=
       match binds with
       | [] => Constr.type h
@@ -581,7 +584,7 @@ Local Ltac2 to_binds (l:(Ltac1.t * Ltac1.t) list) : (ident * constr) list :=
   List.map (fun b => match b with (x, v) => (to_ident x, Option.get (Ltac1.to_constr v)) end) l.
 
 Local Ltac2 no_as_error () :=
-  Control.zero (Tactic_failure (Some (fprintf "You must provide a name with 'as'."))).
+  user_error "especialize" (fprintf "the target is not a hypothesis, you must provide a name with 'as'.").
 
 (* especialize h (x1:=v1)...(xk:=vk) <p> with <levars> as <a> *)
 Local Ltac2 espec_ltac1 (h:Ltac1.t) (binds:(Ltac1.t * Ltac1.t) list) (p:prem_arg)
@@ -592,13 +595,12 @@ Local Ltac2 espec_ltac1 (h:Ltac1.t) (binds:(Ltac1.t * Ltac1.t) list) (p:prem_arg
   let prems :=
     match p with
     | PNone => AtNums []
-    | PAt li => let li := to_int_list li in check_premise_numbers li; AtNums li
+    | PAt li => let li := to_int_list li in check_premise_numbers "especialize" li; AtNums li
     | PAll => All
     | PUntil li =>
         match to_int_list li with
-        | [i] => check_premise_numbers [i]; Until i
-        | _ => Control.zero (Tactic_failure
-                               (Some (fprintf "In 'specialize X until I', I must be a singleton.")))
+        | [i] => check_premise_numbers "especialize" [i]; Until i
+        | _ => user_error "especialize" (fprintf "'until' expects a single premise number.")
         end
     end in
   let s := { evars := evars; prems := prems } in

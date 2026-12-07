@@ -1,5 +1,5 @@
 
-.PHONY: tests LibHyps test-installed test-installed-docker notations
+.PHONY: tests LibHyps test-installed test-installed-docker notations check-notations
 
 lib: sanity
 	make -C LibHyps
@@ -55,6 +55,10 @@ test-installed-docker:
 # (between the markers in LibHyps/Especialize.v).
 notations:
 	./resources/gen_especialize_notations.py LibHyps/Especialize.v
+
+# Fail if they are not up to date (used by the CI).
+check-notations:
+	./resources/gen_especialize_notations.py --check LibHyps/Especialize.v
 
 sanity:
 	@./testDebug.sh
