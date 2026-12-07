@@ -35,6 +35,8 @@ Proof.
   especialize H at * with u,v. (* Creates subgoals for all hyps and specialize *)
   Show 4. (* u,v and all hypothesis of H disappeard. *)
   Undo.
+  especialize H (u:=0) at 2. (* Instantiates u first, as "specialize H with (u:=0)" *)
+  Undo.
   especialize H until 2 with u,v. (* Creates subgoals for the 2 first hyps and specialize *)
   Show 3.
 Abort.
@@ -52,6 +54,8 @@ Proof.
   assert premise 2 of H with u. (* u becomes an evar, as with especialize. *)
   Undo.
   assert premise 1 -> 2 of H with u,v. (* the subgoal has a premise *)
+  Undo.
+  assert premise 3 of H (v:=1) as h. (* Instantiates v first, names the result h *)
   Undo.
 Abort.
 
