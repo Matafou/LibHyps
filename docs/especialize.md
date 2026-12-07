@@ -111,8 +111,8 @@ Lemma example_especialize :
 Proof.
   intros x H.
   especialize H at 2 with u,v.
-  - reflexivity.
-  exact I.
+  - exact (eq_refl 0). (* instantiates ?u and ?v *)
+  - exact I.
 Qed.
 ```
 
@@ -121,32 +121,49 @@ After `especialize H at 2 with u,v`, the generated subgoal corresponds to
 
 ## `assert premise`
 
-`assert premise` builds a goal derived from one or more premises without
-specializing the source hypothesis.
+`assert premise` asserts a new goal built from one or more premises of a
+hypothesis or lemma, without modifying it.
 
 ```rocq
 assert premise 2 of H.
 assert premise 2 of H as h.
+assert premise 2 of H as ?.
 assert premise 2 of H with u,v as h.
 assert premise 1 -> 2 of H with u,v as h.
+assert premise 2 of H (x:=7) with u as h.
 ```
 
-The `1 -> 2` form builds a goal where the first premise is kept as an
-assumption for proving the second. This is useful when you want to prepare a
-proof before deciding how to apply it.
+With `assert premise i -> j -> n of H`, the new goal has the `n`-th premise
+of `H` as conclusion, and the `i`-th and `j`-th ones as premises (the
+numbers must be increasing). The other premises are dropped.
 
-Example:
+The variables of `H` occurring in the new goal are handled as follows:
+
+- by default, the variables listed after `with` stay quantified and the
+  other ones become existential variables;
+- after `Ltac2 Set on_cited_vars := Evarize.`, it is the opposite: the
+  variables listed after `with` become existential variables and the other
+  ones stay quantified, like with `especialize`. Variables that occur
+  nowhere are then dropped, unless `Ltac2 Set dont_quantif_unused := false.`
+
+Variables not occurring in the new goal are dropped (unless they are listed
+after `with` in the default mode). Direct instantiations `(x:=v)` work as
+for `especialize`. `as ?` names the new hypothesis `H_prem_`.
+
+Example (default mode):
 
 ```rocq
 Lemma example_assert_premise :
   forall x : nat,
-    (forall u v : nat, v = 0 -> v = 0 -> x = x) -> True.
+    (forall u v : nat, v = 0 -> u = v -> x = x) -> True.
 Proof.
   intros x H.
-  assert premise 1 -> 2 of H with u,v as h.
-  - intro h_v0.
-    exact h_v0.
-  exact I.
+  assert premise 1 -> 2 of H with v as h.
+  (* goal: forall v : nat, v = 0 -> ?u = v *)
+  - intros v h_v0.
+    rewrite h_v0.
+    reflexivity.
+  - exact I.
 Qed.
 ```
 

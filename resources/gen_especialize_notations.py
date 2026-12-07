@@ -107,7 +107,7 @@ def especialize_notations():
 
 def premise_notations():
     out = []
-    head = '"assert" "premise" int(n) "of" constr(h)'
+    head = '"assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h)'
     for k in range(MAX_INST + 1):
         out.append(f"(* assert premise, {k} instantiation(s) *)\n")
         for withc in (None, WITH_CLAUSE):
@@ -117,10 +117,10 @@ def premise_notations():
                 clauses = [c[:2] for c in (withc, asc) if c]
 
                 def call(ilist, w=w, a=a):
-                    return f"prem_ltac1 h {ilist} n {w} {a}"
+                    return f"prem_ltac1 h {ilist} li {w} {a}"
 
                 auto = "gen_prem_name h" if asc and asc[3] else None
-                out.append(notation(head, ["n", "h"], k, clauses, call, auto))
+                out.append(notation(head, ["li", "h"], k, clauses, call, auto))
     return out
 
 

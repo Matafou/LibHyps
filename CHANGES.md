@@ -1,3 +1,17 @@
+# Unreleased
+
+- `assert premise` is now defined in `Especialize.v` (the module
+  `LibHyps.AssertPremise` is kept, it only re-exports
+  `LibHyps.Especialize`). Its behaviour is unchanged, including the
+  `on_cited_vars` and `dont_quantif_unused` settings, except that:
+  - the variables after `with` can be given in any order;
+  - errors are reported with explicit messages;
+  - `as ?` is accepted (the name is `H_prem_`);
+  - direct instantiations `(x:=v)` are accepted, as for `especialize`.
+- `especialize H (x:=v) (y:=w) ...` instantiates variables directly (up
+  to 5).
+- `especialize`: the variables after `with` can be given in any order.
+
 # Changes from 4 to 5.0
 
 ## Under the hood: switch to Ltac2

@@ -59,8 +59,8 @@ Lemma demo_especialize :
 Proof.
   intros x H.
   especialize H at 2 with u,v.
-  - reflexivity.
-  exact I.
+  - exact (eq_refl 0). (* instantiates ?u and ?v *)
+  - exact I.
 Qed.
 
 (** `at 2` refers to the second non-dependent premise of `H`. Variables listed
@@ -76,8 +76,8 @@ Lemma demo_assert_premise :
     (forall u v : nat, v = 0 -> u = v -> x = x) -> True.
 Proof.
   intros x H.
-  assert premise 2 of H with u,v as h_uv.
-  - reflexivity.
-  exact I.
+  assert premise 2 of H as h_uv. (* goal: ?u = ?v *)
+  - exact (eq_refl 0). (* instantiates ?u and ?v *)
+  - exact I.
 Qed.
 

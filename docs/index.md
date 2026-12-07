@@ -64,8 +64,8 @@ before being replayed linearly in an IDE.
 | `LibHyps.TacNewHyps` | Tactics for iterating over all hypotheses or only newly created hypotheses. |
 | `LibHyps.LibHypsNaming` | Automatic naming and Ltac2 customization. |
 | `LibHyps.LibHypsTactics` | Utility tactics: `substHyp`, `move_up_types`, `decomp_logicals`. |
-| `LibHyps.Especialize` | The `especialize` tactic for specializing a hypothesis by creating subgoals. |
-| `LibHyps.AssertPremise` | The `assert premise` tactic for building one or more premises without modifying the source hypothesis. |
+| `LibHyps.Especialize` | The `especialize` tactic for specializing a hypothesis by creating subgoals, and the `assert premise` tactic for building a goal from one or more premises without modifying the source hypothesis. |
+| `LibHyps.AssertPremise` | Kept for compatibility, same as `LibHyps.Especialize`. |
 
 ## Suggested Reading
 

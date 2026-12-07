@@ -893,11 +893,25 @@ Proof.
   Fail especialize H at 0.          (* numbers start at 1 *)
   Fail especialize H at 2,2.        (* duplicate *)
   Fail assert premise 0 of H.
+  Fail assert premise 2 -> 1 of H.  (* not increasing *)
+  Fail assert premise 3 of H.
+  Fail assert premise 1 of H with p. (* no such variable *)
   assert premise 1 of H as ?;
-    [ admit | match type of H_prem_ with forall n _ : nat, n > 0 => idtac | _ => fail "Test failed!" end ].
+    [ admit | match type of H_prem_ with ?n > 0 => is_evar n | _ => fail "Test failed!" end ].
   Undo.
   assert premise 1 of PeanoNat.Nat.min_l as ?;
-    [ admit | match type of min_l_prem_ with forall n m : nat, n <= m => idtac | _ => fail "Test failed!" end ].
+    [ admit | match type of min_l_prem_ with ?n <= ?m => is_evar n; is_evar m | _ => fail "Test failed!" end ].
+  Undo.
+  exact I.
+Qed.
+
+Lemma test_assert_premise_dep: (forall (A:Type) (a:A), a = a -> False) -> True.
+Proof.
+  intros H.
+  (* a cannot become an evar, since A is quantified. *)
+  Fail assert premise 1 of H with A.
+  assert premise 1 of H as h;
+    [ match goal with |- ?a = ?a => is_evar a | _ => fail "Test failed!" end | ].
   Undo.
   exact I.
 Qed.
@@ -943,9 +957,21 @@ Proof.
   Undo.
   (* assert premise *)
   assert premise 2 of H (n:=1) as h;
-    [ match goal with |- 1 <= _ => idtac | _ => fail "Test failed!" end
-    | match type of h with forall m : nat, nat -> 1 < m -> 1 <= m => idtac | _ => fail "Test failed!" end ].
+    [ match goal with |- 1 <= ?m => is_evar m | _ => fail "Test failed!" end
+    | match type of h with 1 <= ?m => is_evar m | _ => fail "Test failed!" end ].
   Undo.
+  assert premise 2 of H (n:=1) with m as h;
+    [ match goal with |- forall m : nat, 1 <= m => idtac | _ => fail "Test failed!" end
+    | match type of h with forall m : nat, 1 <= m => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  assert premise 1 -> 2 of H (n:=1) with m as h;
+    [ match goal with |- forall m : nat, 1 < m -> 1 <= m => idtac | _ => fail "Test failed!" end | ].
+  Undo.
+  assert premise 1 -> 4 of H (n:=1) (m:=2) as h;
+    [ match goal with |- 1 < 2 -> ?p > 2 => is_evar p | _ => fail "Test failed!" end | ].
+  Undo.
+  Fail assert premise 1 of H (hhh:=PeanoNat.Nat.lt_succ_diag_r 1).  (* instantiated *)
+  Fail assert premise 2 of H (n:=1) with n.  (* both *)
   (* errors *)
   Fail especialize H (hhh:=PeanoNat.Nat.lt_succ_diag_r 1) at 1.  (* instantiated *)
   Fail especialize H (n:=1) with n.  (* both *)

@@ -12,9 +12,7 @@ Local Set Default Proof Mode "Classic".
    to do with it:
    - Keep: it stays quantified in the new hypothesis;
    - MkEvar: it is replaced by an evar (option "with x");
-   - MkGoal: it is replaced by a new subgoal (options "at", "until", "at *");
-   - Stop: (assert premise) the new hypothesis is this premise itself,
-     the remaining binders are dropped.
+   - MkGoal: it is replaced by a new subgoal (options "at", "until", "at *").
 
    This is done in three phases:
    1. telescope: compute the list of binders of the type of H, with their
@@ -31,7 +29,11 @@ Local Set Default Proof Mode "Classic".
    Premises are numbered from 1, and only non-dependent products count.
    Names given after "with" can be given in any order; if several binders
    have the same name, each occurrence of the name in the list consumes
-   the first unused one. *)
+   the first unused one.
+
+   "assert premise" (see its section below) shares phase 1, the checks
+   and the interface, but does not build a proof from H: it only computes
+   a type from the type of H, and asserts it. *)
 
 (* ESPECIALIZE INTERNAL DOC (example of phase 3, by hand). Not compiled.
 (* ESPECIALIZE INTERNAL DOC *)
@@ -143,25 +145,17 @@ Local Ltac2 Type premises := [
   | AtNums (int list) (* "at i,j": these ones. *)
   | Until (int)       (* "until i": all premises up to the i-th one. *)
   | All               (* "at *": all premises. *)
-  | Target (int)      (* "assert premise i": the i-th premise is the result. *)
 ].
 
 Local Ltac2 Type spec := { evars : ident list; prems : premises }.
 
-Local Ltac2 Type action := [ Keep | MkEvar (ident) | MkGoal | Stop ].
+Local Ltac2 Type action := [ Keep | MkEvar (ident) | MkGoal ].
 
 Local Ltac2 selected (p:premises) (k:int) : bool :=
   match p with
   | AtNums l => List.mem Int.equal k l
   | Until m => Int.le k m
   | All => true
-  | Target t => Int.equal k t
-  end.
-
-Local Ltac2 is_target (p:premises) (k:int) : bool :=
-  match p with
-  | Target t => Int.equal k t
-  | _ => false
   end.
 
 (* Remove the first occurrence of x in l, None if there is none. *)
@@ -182,11 +176,7 @@ Local Ltac2 rec remove_ident (x:ident) (l:ident list) : ident list option :=
    of premises of the hypothesis. *)
 Local Ltac2 check_plan (s:spec) (total:int) (names:ident list) (used:int list) : unit :=
   (match names with
-   | x :: _ =>
-       match s.(prems) with
-       | Target t => user_error (fprintf "no variable named %I before premise %i." x t)
-       | _ => user_error (fprintf "no variable named %I in the hypothesis." x)
-       end
+   | x :: _ => user_error (fprintf "no variable named %I in the hypothesis." x)
    | [] => ()
    end);
   let check_used k :=
@@ -198,7 +188,6 @@ Local Ltac2 check_plan (s:spec) (total:int) (names:ident list) (used:int list) :
   | AtNums l => List.iter check_used l
   | Until m => if Int.gt m total then check_used m else ()
   | All => ()
-  | Target t => check_used t
   end.
 
 Local Ltac2 nb_premises (tel:binder_info list) : int :=
@@ -225,8 +214,7 @@ Local Ltac2 plan (s:spec) (tel:binder_info list) : action list :=
         | None =>
             match b.(num) with
             | Some k =>
-                if is_target p k then (check_plan s total names (k :: used); [Stop])
-                else if selected p k then MkGoal :: go tel' names (k :: used)
+                if selected p k then MkGoal :: go tel' names (k :: used)
                 else Keep :: go tel' names used
             | None => Keep :: go tel' names used
             end
@@ -281,10 +269,6 @@ Local Ltac2 rec exec (h:ident) (acts:action list) : unit :=
               let gl := Fresh.in_goal @h in
               (unshelve (epose (_:$typ) as $gl))
                 > [ | specialize_with h (Control.hyp gl); exec h acts' ]
-          | Stop =>
-              let gl := Fresh.in_goal @h in
-              (unshelve (epose (_:$typ) as $gl))
-                > [ | let g := Control.hyp gl in exact $g ]
           end
       | _ => invalid_arg "especialize: internal error (not a product)."
       end
@@ -348,34 +332,40 @@ Local Ltac2 instantiated_premises (tel:binder_info list) (names:ident list) : in
   go tel names.
 
 (* The user's premise numbers refer to the hypothesis before the direct
-   instantiations, translate them for the hypothesis after them. *)
-Local Ltac2 renumber (tel:binder_info list) (names:ident list) (p:premises) : premises :=
+   instantiations (of the variables names, tel being the binders of the
+   hypothesis). shift_premise translates the number k for the hypothesis
+   after them. If strict, the k-th premise must not be instantiated. *)
+Local Ltac2 shift_premise (tel:binder_info list) (names:ident list) (strict:bool) (k:int) : int :=
   let gone := instantiated_premises tel names in
   let total := nb_premises tel in
-  let nb_gone_le k := List.length (List.filter (fun m => Int.le m k) gone) in
-  let check_exists k :=
-    if Int.gt k total
-    then user_error (fprintf "premise %i does not exist (the hypothesis has %i non-dependent premises)." k total)
-    else () in
-  let shift k :=
-    check_exists k;
-    if List.mem Int.equal k gone
-    then user_error (fprintf "premise %i is instantiated directly." k)
-    else Int.sub k (nb_gone_le k) in
+  (if Int.gt k total
+   then user_error (fprintf "premise %i does not exist (the hypothesis has %i non-dependent premises)." k total)
+   else ());
+  (if Bool.and strict (List.mem Int.equal k gone)
+   then user_error (fprintf "premise %i is instantiated directly." k)
+   else ());
+  Int.sub k (List.length (List.filter (fun m => Int.le m k) gone)).
+
+Local Ltac2 renumber (tel:binder_info list) (names:ident list) (p:premises) : premises :=
   match p with
-  | AtNums l => AtNums (List.map shift l)
-  | Until m => check_exists m; Until (Int.sub m (nb_gone_le m))
+  | AtNums l => AtNums (List.map (shift_premise tel names true) l)
+  | Until m => Until (shift_premise tel names false m)
   | All => All
-  | Target t => Target (shift t)
   end.
 
-Local Ltac2 espec_gen (h:constr) (binds:(ident * constr) list) (s:spec) (tmp:ident) (name:ident) (replaceb:bool) :=
-  let name_of b := match b with (x, _) => x end in
+Local Ltac2 bind_name (b:ident * constr) : ident := match b with (x, _) => x end.
+
+(* A variable cannot be both instantiated and given after "with". *)
+Local Ltac2 check_binds (binds:(ident * constr) list) (cited:ident list) : unit :=
   List.iter (fun b =>
-               let x := name_of b in
-               if List.mem Ident.equal x (s.(evars))
+               let x := bind_name b in
+               if List.mem Ident.equal x cited
                then user_error (fprintf "%I is both instantiated and given after 'with'." x)
-               else ()) binds;
+               else ()) binds.
+
+Local Ltac2 espec_gen (h:constr) (binds:(ident * constr) list) (s:spec) (tmp:ident) (name:ident) (replaceb:bool) :=
+  let name_of := bind_name in
+  check_binds binds (s.(evars));
   match binds with
   | [] => espec_gen_noinst h s tmp name replaceb
   | _ :: _ =>
@@ -417,6 +407,166 @@ Local Ltac2 check_premise_numbers (li:int list) : unit :=
     | [] => ()
     end in
   check_dup (List.sort Int.compare li).
+
+(* * assert premise
+
+   "assert premise i -> j -> n of H with x,y as h" asserts a new
+   subgoal h whose type is built from the type of H: its conclusion is
+   the n-th premise of H, its premises are the i-th and j-th premises
+   of H, and each variable of H before the n-th premise is either
+   quantified, turned into an evar or dropped. H is not modified. *)
+
+(* What to do with the variables cited after "with":
+   - Quantify (default): they stay quantified, the other ones become
+     evars (or are dropped if they do not occur in the result);
+   - Evarize: they become evars, the other ones stay quantified. *)
+Ltac2 Type when_cited := [ Evarize | Quantify ].
+Ltac2 mutable on_cited_vars := Quantify.
+
+(* In Evarize mode, drop the variables that are not cited and do not
+   occur in the result instead of quantifying them. *)
+Ltac2 mutable dont_quantif_unused := true.
+
+(* What to do with each binder of H, up to the n-th premise. *)
+Local Ltac2 Type prem_action := [
+  | QForce           (* variable: quantified *)
+  | QOpt             (* variable: quantified if it occurs in the result *)
+  | EForce (ident)   (* variable: evar *)
+  | EOpt (ident)     (* variable: evar if it occurs in the result *)
+  | PKeep            (* premise: kept as a premise of the result *)
+  | PDrop            (* premise: dropped *)
+  | PFinal           (* premise: the conclusion of the result *)
+].
+
+(* Phase 2. Names are only looked for in the variables (dependent
+   binders) before the n-th premise. *)
+Local Ltac2 plan_premise (cited:ident list) (kept:int list) (final:int) (tel:binder_info list) : prem_action list :=
+  let total := nb_premises tel in
+  (if Int.gt final total
+   then user_error (fprintf "premise %i does not exist (the hypothesis has %i non-dependent premises)." final total)
+   else ());
+  let rec go tel names :=
+    match tel with
+    | [] => invalid_arg "plan_premise: premise not found, please report."
+    | b :: tel' =>
+        match b.(num) with
+        | Some k =>
+            if Int.equal k final
+            then
+              ((match names with
+                | x :: _ => user_error (fprintf "no variable named %I before premise %i." x final)
+                | [] => ()
+                end);
+               [PFinal])
+            else if List.mem Int.equal k kept then PKeep :: go tel' names
+            else PDrop :: go tel' names
+        | None =>
+            let by_name :=
+              match b.(bname) with
+              | Some x => remove_ident x names
+              | None => None
+              end in
+            let x := match b.(bname) with Some x => x | None => @x end in
+            match by_name with
+            | Some names' =>
+                (match on_cited_vars with Quantify => QForce | Evarize => EForce x end)
+                :: go tel' names'
+            | None =>
+                (match on_cited_vars with Quantify => EOpt x | Evarize => QOpt end)
+                :: go tel' names
+            end
+        end
+    end in
+  go tel cited.
+
+(* Phase 3a, bottom-up: the type of the result, in which the variables
+   to turn into evars are still quantified. Also returns, for each
+   product at the head of this type, Some x if it must become the evar
+   ?x, None if it stays. *)
+Local Ltac2 rec build_premise (t:constr) (acts:prem_action list) : constr * ident option list :=
+  match Unsafe.kind t, acts with
+  | Prod bnd body, a :: acts' =>
+      match a with
+      | PFinal => (Constr.Binder.type bnd, [])
+      | _ =>
+          let (r, marks) := build_premise body acts' in
+          let used := Bool.neg (Unsafe.noccur_between 1 1 r) in
+          let keep m := (Unsafe.make (Prod bnd r), m :: marks) in
+          let drop () := (Unsafe.liftn -1 1 r, marks) in
+          match a with
+          | QForce => keep None
+          | QOpt => if Bool.or used (Bool.neg dont_quantif_unused) then keep None else drop ()
+          | EForce x =>
+              if used then keep (Some x)
+              else (printf "Warning: assert premise: %I does not occur in the result, no evar is created." x;
+                    drop ())
+          | EOpt x => if used then keep (Some x) else drop ()
+          | PKeep => keep None
+          | PDrop => drop ()
+          | PFinal => invalid_arg "build_premise"
+          end
+      end
+  | _, _ => invalid_arg "build_premise: not a product, please report."
+  end.
+
+(* A new evar ?x of type typ (closed) in the current goal. *)
+Local Ltac2 new_evar (x:ident) (typ:constr) : constr :=
+  let x := Fresh.in_goal x in
+  mk_evar x typ;
+  match Control.hyp_value x with
+  | Some ev => Std.clear [x]; ev
+  | None => invalid_arg "new_evar"
+  end.
+
+(* Phase 3b, top-down: create the evars. depth: number of products
+   kept so far. *)
+Local Ltac2 rec inst_evars (t:constr) (marks:ident option list) (depth:int) : constr :=
+  match marks with
+  | [] => t
+  | m :: marks' =>
+      match Unsafe.kind t with
+      | Prod bnd body =>
+          match m with
+          | None => Unsafe.make (Prod bnd (inst_evars body marks' (Int.add depth 1)))
+          | Some x =>
+              let typ := Constr.Binder.type bnd in
+              if Unsafe.noccur_between 1 depth typ
+              then inst_evars (Unsafe.substnl [new_evar x typ] 0 body) marks' depth
+              else user_error (fprintf "cannot turn %I into an evar, its type depends on a quantified variable." x)
+          end
+      | _ => invalid_arg "inst_evars: not a product, please report."
+      end
+  end.
+
+(* assert premise nums of h binds with cited as name. *)
+Local Ltac2 assert_premise (h:constr) (binds:(ident * constr) list) (nums:int list)
+  (cited:ident list) (name:ident) : unit :=
+  check_premise_numbers nums;
+  (if List.equal Int.equal nums (List.sort Int.compare nums) then ()
+   else user_error (fprintf "in 'assert premise i -> j', premise numbers must be increasing."));
+  check_binds binds cited;
+  Control.enter (fun () =>
+    let tel := telescope (Constr.type h) in
+    let nums := List.map (shift_premise tel (List.map bind_name binds) true) nums in
+    let t :=
+      match binds with
+      | [] => Constr.type h
+      | _ :: _ =>
+          let bl := Std.ExplicitBindings
+                      (List.map (fun b => match b with (x, c) => (Std.NamedHyp x, c) end) binds) in
+          let h' := Fresh.in_goal @H_temp in
+          Std.specialize (h, bl) (Some (Std.IntroNaming (Std.IntroIdentifier h')));
+          let t := Constr.type (Control.hyp h') in
+          Std.clear [h'];
+          t
+      end in
+    let rnums := List.rev nums in
+    let final := List.hd rnums in
+    let kept := List.tl rnums in
+    let acts := plan_premise cited kept final (telescope t) in
+    let (r, marks) := build_premise t acts in
+    let typ := inst_evars r marks 0 in
+    Std.assert (Std.AssertType (Some (Std.IntroNaming (Std.IntroIdentifier name))) typ None)).
 
 (* * Interface with Ltac1 notations *)
 
@@ -477,23 +627,19 @@ Local Ltac2 espec_ltac1 (h:Ltac1.t) (binds:(Ltac1.t * Ltac1.t) list) (p:prem_arg
   | AsIdent x => espec_gen h binds s @H (to_ident x) false
   end.
 
-(* assert premise n of h (x1:=v1)...(xk:=vk) with <levars> as <a>.
-   Creates a new subgoal, based on the nth premise of h. h is not
-   modified. *)
-Local Ltac2 prem_ltac1 (h:Ltac1.t) (binds:(Ltac1.t * Ltac1.t) list) (n:Ltac1.t)
+(* assert premise i -> .. -> n of h (x1:=v1)...(xk:=vk) with <levars> as <a>. *)
+Local Ltac2 prem_ltac1 (h:Ltac1.t) (binds:(Ltac1.t * Ltac1.t) list) (li:Ltac1.t)
   (levars:Ltac1.t option) (a:as_arg) : unit :=
   let h := Option.get (Ltac1.to_constr h) in
   let binds := to_binds binds in
-  let n := to_int n in
-  check_premise_numbers [n];
-  let evars := match levars with Some l => to_ident_list l | None => [] end in
-  let s := { evars := evars; prems := Target n } in
+  let nums := to_int_list li in
+  let cited := match levars with Some l => to_ident_list l | None => [] end in
   let name := match a with
               | AsNone => Fresh.in_goal @H
               | AsAuto x => to_ident x
               | AsIdent x => to_ident x
               end in
-  espec_gen h binds s @H_temp name false.
+  assert_premise h binds nums cited name.
 
 (* * Notations *)
 
@@ -516,171 +662,171 @@ Ltac gen_prem_name h := match goal with
 (* BEGIN GENERATED NOTATIONS *)
 (* assert premise, 0 instantiation(s) *)
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) :=
-  let tac := ltac2:(n h |- prem_ltac1 h [] n None AsNone) in
-  tac n h.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) :=
+  let tac := ltac2:(li h |- prem_ltac1 h [] li None AsNone) in
+  tac li h.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "as" ident(newH) :=
-  let tac := ltac2:(n h newH |- prem_ltac1 h [] n None (AsIdent newH)) in
-  tac n h newH.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "as" ident(newH) :=
+  let tac := ltac2:(li h newH |- prem_ltac1 h [] li None (AsIdent newH)) in
+  tac li h newH.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "as" "?" :=
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "as" "?" :=
   let newH := gen_prem_name h in
-  let tac := ltac2:(n h newH |- prem_ltac1 h [] n None (AsAuto newH)) in
-  tac n h ident:(newH).
+  let tac := ltac2:(li h newH |- prem_ltac1 h [] li None (AsAuto newH)) in
+  tac li h ident:(newH).
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "with" ne_ident_list_sep(levars,",") :=
-  let tac := ltac2:(n h levars |- prem_ltac1 h [] n (Some levars) AsNone) in
-  tac n h levars.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(li h levars |- prem_ltac1 h [] li (Some levars) AsNone) in
+  tac li h levars.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
-  let tac := ltac2:(n h levars newH |- prem_ltac1 h [] n (Some levars) (AsIdent newH)) in
-  tac n h levars newH.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(li h levars newH |- prem_ltac1 h [] li (Some levars) (AsIdent newH)) in
+  tac li h levars newH.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "with" ne_ident_list_sep(levars,",") "as" "?" :=
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "with" ne_ident_list_sep(levars,",") "as" "?" :=
   let newH := gen_prem_name h in
-  let tac := ltac2:(n h levars newH |- prem_ltac1 h [] n (Some levars) (AsAuto newH)) in
-  tac n h levars ident:(newH).
+  let tac := ltac2:(li h levars newH |- prem_ltac1 h [] li (Some levars) (AsAuto newH)) in
+  tac li h levars ident:(newH).
 
 (* assert premise, 1 instantiation(s) *)
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" :=
-  let tac := ltac2:(n h x1 v1 |- prem_ltac1 h [(x1, v1)] n None AsNone) in
-  tac n h x1 v1.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" :=
+  let tac := ltac2:(li h x1 v1 |- prem_ltac1 h [(x1, v1)] li None AsNone) in
+  tac li h x1 v1.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "as" ident(newH) :=
-  let tac := ltac2:(n h x1 v1 newH |- prem_ltac1 h [(x1, v1)] n None (AsIdent newH)) in
-  tac n h x1 v1 newH.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "as" ident(newH) :=
+  let tac := ltac2:(li h x1 v1 newH |- prem_ltac1 h [(x1, v1)] li None (AsIdent newH)) in
+  tac li h x1 v1 newH.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "as" "?" :=
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "as" "?" :=
   let newH := gen_prem_name h in
-  let tac := ltac2:(n h x1 v1 newH |- prem_ltac1 h [(x1, v1)] n None (AsAuto newH)) in
-  tac n h x1 v1 ident:(newH).
+  let tac := ltac2:(li h x1 v1 newH |- prem_ltac1 h [(x1, v1)] li None (AsAuto newH)) in
+  tac li h x1 v1 ident:(newH).
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") :=
-  let tac := ltac2:(n h x1 v1 levars |- prem_ltac1 h [(x1, v1)] n (Some levars) AsNone) in
-  tac n h x1 v1 levars.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(li h x1 v1 levars |- prem_ltac1 h [(x1, v1)] li (Some levars) AsNone) in
+  tac li h x1 v1 levars.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
-  let tac := ltac2:(n h x1 v1 levars newH |- prem_ltac1 h [(x1, v1)] n (Some levars) (AsIdent newH)) in
-  tac n h x1 v1 levars newH.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(li h x1 v1 levars newH |- prem_ltac1 h [(x1, v1)] li (Some levars) (AsIdent newH)) in
+  tac li h x1 v1 levars newH.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
   let newH := gen_prem_name h in
-  let tac := ltac2:(n h x1 v1 levars newH |- prem_ltac1 h [(x1, v1)] n (Some levars) (AsAuto newH)) in
-  tac n h x1 v1 levars ident:(newH).
+  let tac := ltac2:(li h x1 v1 levars newH |- prem_ltac1 h [(x1, v1)] li (Some levars) (AsAuto newH)) in
+  tac li h x1 v1 levars ident:(newH).
 
 (* assert premise, 2 instantiation(s) *)
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" :=
-  let tac := ltac2:(n h x1 v1 x2 v2 |- prem_ltac1 h [(x1, v1); (x2, v2)] n None AsNone) in
-  tac n h x1 v1 x2 v2.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" :=
+  let tac := ltac2:(li h x1 v1 x2 v2 |- prem_ltac1 h [(x1, v1); (x2, v2)] li None AsNone) in
+  tac li h x1 v1 x2 v2.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "as" ident(newH) :=
-  let tac := ltac2:(n h x1 v1 x2 v2 newH |- prem_ltac1 h [(x1, v1); (x2, v2)] n None (AsIdent newH)) in
-  tac n h x1 v1 x2 v2 newH.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "as" ident(newH) :=
+  let tac := ltac2:(li h x1 v1 x2 v2 newH |- prem_ltac1 h [(x1, v1); (x2, v2)] li None (AsIdent newH)) in
+  tac li h x1 v1 x2 v2 newH.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "as" "?" :=
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "as" "?" :=
   let newH := gen_prem_name h in
-  let tac := ltac2:(n h x1 v1 x2 v2 newH |- prem_ltac1 h [(x1, v1); (x2, v2)] n None (AsAuto newH)) in
-  tac n h x1 v1 x2 v2 ident:(newH).
+  let tac := ltac2:(li h x1 v1 x2 v2 newH |- prem_ltac1 h [(x1, v1); (x2, v2)] li None (AsAuto newH)) in
+  tac li h x1 v1 x2 v2 ident:(newH).
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") :=
-  let tac := ltac2:(n h x1 v1 x2 v2 levars |- prem_ltac1 h [(x1, v1); (x2, v2)] n (Some levars) AsNone) in
-  tac n h x1 v1 x2 v2 levars.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(li h x1 v1 x2 v2 levars |- prem_ltac1 h [(x1, v1); (x2, v2)] li (Some levars) AsNone) in
+  tac li h x1 v1 x2 v2 levars.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
-  let tac := ltac2:(n h x1 v1 x2 v2 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2)] n (Some levars) (AsIdent newH)) in
-  tac n h x1 v1 x2 v2 levars newH.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(li h x1 v1 x2 v2 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2)] li (Some levars) (AsIdent newH)) in
+  tac li h x1 v1 x2 v2 levars newH.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
   let newH := gen_prem_name h in
-  let tac := ltac2:(n h x1 v1 x2 v2 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2)] n (Some levars) (AsAuto newH)) in
-  tac n h x1 v1 x2 v2 levars ident:(newH).
+  let tac := ltac2:(li h x1 v1 x2 v2 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2)] li (Some levars) (AsAuto newH)) in
+  tac li h x1 v1 x2 v2 levars ident:(newH).
 
 (* assert premise, 3 instantiation(s) *)
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" :=
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] n None AsNone) in
-  tac n h x1 v1 x2 v2 x3 v3.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" :=
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] li None AsNone) in
+  tac li h x1 v1 x2 v2 x3 v3.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "as" ident(newH) :=
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] n None (AsIdent newH)) in
-  tac n h x1 v1 x2 v2 x3 v3 newH.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "as" ident(newH) :=
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] li None (AsIdent newH)) in
+  tac li h x1 v1 x2 v2 x3 v3 newH.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "as" "?" :=
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "as" "?" :=
   let newH := gen_prem_name h in
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] n None (AsAuto newH)) in
-  tac n h x1 v1 x2 v2 x3 v3 ident:(newH).
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] li None (AsAuto newH)) in
+  tac li h x1 v1 x2 v2 x3 v3 ident:(newH).
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") :=
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 levars |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] n (Some levars) AsNone) in
-  tac n h x1 v1 x2 v2 x3 v3 levars.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 levars |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] li (Some levars) AsNone) in
+  tac li h x1 v1 x2 v2 x3 v3 levars.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] n (Some levars) (AsIdent newH)) in
-  tac n h x1 v1 x2 v2 x3 v3 levars newH.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] li (Some levars) (AsIdent newH)) in
+  tac li h x1 v1 x2 v2 x3 v3 levars newH.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
   let newH := gen_prem_name h in
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] n (Some levars) (AsAuto newH)) in
-  tac n h x1 v1 x2 v2 x3 v3 levars ident:(newH).
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] li (Some levars) (AsAuto newH)) in
+  tac li h x1 v1 x2 v2 x3 v3 levars ident:(newH).
 
 (* assert premise, 4 instantiation(s) *)
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" :=
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] n None AsNone) in
-  tac n h x1 v1 x2 v2 x3 v3 x4 v4.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" :=
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 x4 v4 |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] li None AsNone) in
+  tac li h x1 v1 x2 v2 x3 v3 x4 v4.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "as" ident(newH) :=
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] n None (AsIdent newH)) in
-  tac n h x1 v1 x2 v2 x3 v3 x4 v4 newH.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "as" ident(newH) :=
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 x4 v4 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] li None (AsIdent newH)) in
+  tac li h x1 v1 x2 v2 x3 v3 x4 v4 newH.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "as" "?" :=
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "as" "?" :=
   let newH := gen_prem_name h in
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] n None (AsAuto newH)) in
-  tac n h x1 v1 x2 v2 x3 v3 x4 v4 ident:(newH).
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 x4 v4 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] li None (AsAuto newH)) in
+  tac li h x1 v1 x2 v2 x3 v3 x4 v4 ident:(newH).
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") :=
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 levars |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] n (Some levars) AsNone) in
-  tac n h x1 v1 x2 v2 x3 v3 x4 v4 levars.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 x4 v4 levars |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] li (Some levars) AsNone) in
+  tac li h x1 v1 x2 v2 x3 v3 x4 v4 levars.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] n (Some levars) (AsIdent newH)) in
-  tac n h x1 v1 x2 v2 x3 v3 x4 v4 levars newH.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 x4 v4 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] li (Some levars) (AsIdent newH)) in
+  tac li h x1 v1 x2 v2 x3 v3 x4 v4 levars newH.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
   let newH := gen_prem_name h in
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] n (Some levars) (AsAuto newH)) in
-  tac n h x1 v1 x2 v2 x3 v3 x4 v4 levars ident:(newH).
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 x4 v4 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] li (Some levars) (AsAuto newH)) in
+  tac li h x1 v1 x2 v2 x3 v3 x4 v4 levars ident:(newH).
 
 (* assert premise, 5 instantiation(s) *)
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" :=
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] n None AsNone) in
-  tac n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" :=
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] li None AsNone) in
+  tac li h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "as" ident(newH) :=
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] n None (AsIdent newH)) in
-  tac n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 newH.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "as" ident(newH) :=
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] li None (AsIdent newH)) in
+  tac li h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 newH.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "as" "?" :=
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "as" "?" :=
   let newH := gen_prem_name h in
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] n None (AsAuto newH)) in
-  tac n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 ident:(newH).
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] li None (AsAuto newH)) in
+  tac li h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 ident:(newH).
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") :=
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] n (Some levars) AsNone) in
-  tac n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] li (Some levars) AsNone) in
+  tac li h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] n (Some levars) (AsIdent newH)) in
-  tac n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH.
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] li (Some levars) (AsIdent newH)) in
+  tac li h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH.
 
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+Tactic Notation "assert" "premise" ne_integer_list_sep(li,"->") "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
   let newH := gen_prem_name h in
-  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] n (Some levars) (AsAuto newH)) in
-  tac n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars ident:(newH).
+  let tac := ltac2:(li h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] li (Some levars) (AsAuto newH)) in
+  tac li h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars ident:(newH).
 
 (* especialize, 0 instantiation(s) *)
 
