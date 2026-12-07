@@ -335,300 +335,249 @@ Local Ltac2 check_premise_numbers (li:int list) : unit :=
     end in
   check_dup (List.sort Int.compare li).
 
+(* * Interface with Ltac1 notations *)
+
+(* The notations (generated, see below) call espec_ltac1 or
+   prem_ltac1. Their arguments are the Ltac1 values of the notation;
+   the static information (which clauses are present) is given by the
+   following types. *)
+
+(* The clause about premises. *)
+Local Ltac2 Type prem_arg := [
+  | PNone              (* no clause: only "with" *)
+  | PAt (Ltac1.t)      (* at i,j *)
+  | PAll               (* at * *)
+  | PUntil (Ltac1.t)   (* until i *)
+].
+
+(* The "as" clause. *)
+Local Ltac2 Type as_arg := [
+  | AsNone             (* replace the hypothesis (especialize) *)
+  | AsAuto (Ltac1.t)   (* as ?, the name is computed by the notation *)
+  | AsIdent (Ltac1.t)  (* as name *)
+].
+
+Local Ltac2 to_ident (x:Ltac1.t) : ident := Option.get (Ltac1.to_ident x).
+Local Ltac2 to_int (x:Ltac1.t) : int := Option.get (Ltac1.to_int x).
+Local Ltac2 to_ident_list (l:Ltac1.t) : ident list := List.map to_ident (Option.get (Ltac1.to_list l)).
+Local Ltac2 to_int_list (l:Ltac1.t) : int list := List.map to_int (Option.get (Ltac1.to_list l)).
+
 Local Ltac2 no_as_error () :=
   Control.zero (Tactic_failure (Some (fprintf "You must provide a name with 'as'."))).
 
-Local Ltac2 espec_at_using_ltac1_gen (h:constr) (li:int list) (occsevar:ident list) (newH: ident) (replaceb:bool):unit :=
-  if Bool.and (Bool.neg (is_var h)) replaceb
-  then no_as_error ()
-  else
-    check_premise_numbers li;
-    espec_gen h { evars := occsevar; prems := AtNums li } @H newH replaceb.
+(* especialize h (x1:=v1)...(xk:=vk) <p> with <levars> as <a> *)
+Local Ltac2 espec_ltac1 (h:Ltac1.t) (binds:(Ltac1.t * Ltac1.t) list) (p:prem_arg)
+  (levars:Ltac1.t option) (a:as_arg) : unit :=
+  let h := Option.get (Ltac1.to_constr h) in
+  let evars := match levars with Some l => to_ident_list l | None => [] end in
+  let prems :=
+    match p with
+    | PNone => AtNums []
+    | PAt li => let li := to_int_list li in check_premise_numbers li; AtNums li
+    | PAll => All
+    | PUntil li =>
+        match to_int_list li with
+        | [i] => check_premise_numbers [i]; Until i
+        | _ => Control.zero (Tactic_failure
+                               (Some (fprintf "In 'specialize X until I', I must be a singleton.")))
+        end
+    end in
+  let s := { evars := evars; prems := prems } in
+  match a with
+  | AsNone =>
+      (* The new hypothesis is renamed as h at the end, any fresh name will do. *)
+      if is_var h then espec_gen h s @H (Fresh.in_goal @H_spec_) true else no_as_error ()
+  | AsAuto x => espec_gen h s @H (to_ident x) false
+  | AsIdent x => espec_gen h s @H (to_ident x) false
+  end.
 
-(* li is empty if atAll, a singleton otherwise. *)
-Local Ltac2 espec_until_using_ltac1_gen (h:constr) (li:int list) (occsevar:ident list) (newH: ident) (replaceb:bool) (atAll:bool):unit :=
-  (* FIXME: we should also refuse when a section variables is given. *)
-  if Bool.and (Bool.neg (is_var h)) replaceb
-  then no_as_error ()
-  else
-    check_premise_numbers li;
-    let p := match atAll, li with
-             | true, _ => All
-             | false, [i] => Until i
-             | _, _ => invalid_arg "espec_until_using_ltac1_gen"
-             end in
-    espec_gen h { evars := occsevar; prems := p } @H newH replaceb.
-
-(* Create a new subgoal, based on the ith premise of h, named newH.
-   Creating occsevar on the fly. h is not modified. *)
-Local Ltac2 eprem_at_using_ltac1_gen (h:constr) (i:int) (occsevar:ident list) (newH: ident):unit :=
-  check_premise_numbers [i];
-  espec_gen h { evars := occsevar; prems := Target i } @H_temp newH false.
-
-(* * Interface with Ltac1 notations *)
-
-Local Ltac2 interp_ltac1_id_list (lid:Ltac1.t list) : ident list :=
-  List.map (fun x => Option.get (Ltac1.to_ident x)) lid.
-
-Local Ltac2 interp_ltac1_int_list (li:Ltac1.t list) : int list :=
-  List.map (fun x => Option.get (Ltac1.to_int x)) li.
-
-Local Ltac2 interp_ltac1_hyp (h:Ltac1.t) : constr := Option.get (Ltac1.to_constr h).
-
-Local Ltac2 default := Option.default.
-
-(* Arguments that are not given are passed as dummy_term (not a list,
-   not an ident), see the notations below. *)
-Local Ltac2 call_specialize_ltac2_gen (h:Ltac1.t) (li:Ltac1.t) levars newh (replaceb:bool) :=
-  let li2 := interp_ltac1_int_list (default [] (Ltac1.to_list li)) in
-  let levar2 := interp_ltac1_id_list (default [] (Ltac1.to_list levars)) in
-  let nme := Option.get (Ltac1.to_ident newh) in
-  espec_at_using_ltac1_gen (interp_ltac1_hyp h) li2 levar2 nme replaceb.
-
-Local Ltac2 call_specialize_until_ltac2_gen (h:Ltac1.t) li levars newh replaceb (atAll:bool) :=
-  let li2 := interp_ltac1_int_list (default [] (Ltac1.to_list li)) in
-  let levar2 := interp_ltac1_id_list (default [] (Ltac1.to_list levars)) in
-  if Int.gt (List.length li2) 1
-  then
-    Control.zero (Tactic_failure
-                    (Some (fprintf "In 'specialize X until I', I must be a singleton.")))
-  else
-    let nme := Option.get (Ltac1.to_ident newh) in
-    espec_until_using_ltac1_gen (interp_ltac1_hyp h) li2 levar2 nme replaceb atAll.
-
-Local Ltac2 call_premise_ltac2_gen (h:Ltac1.t) (i:Ltac1.t) levars (newh:Ltac1.t) :=
-  let i2 := Option.get (Ltac1.to_int i) in
-  let levar2 := interp_ltac1_id_list (default [] (Ltac1.to_list levars))  in
-  let newh2 := Option.default (Fresh.in_goal @H) (Ltac1.to_ident newh) in
-  eprem_at_using_ltac1_gen (interp_ltac1_hyp h) i2 levar2 newh2.
+(* assert premise n of h (x1:=v1)...(xk:=vk) with <levars> as <a>.
+   Creates a new subgoal, based on the nth premise of h. h is not
+   modified. *)
+Local Ltac2 prem_ltac1 (h:Ltac1.t) (binds:(Ltac1.t * Ltac1.t) list) (n:Ltac1.t)
+  (levars:Ltac1.t option) (a:as_arg) : unit :=
+  let h := Option.get (Ltac1.to_constr h) in
+  let n := to_int n in
+  check_premise_numbers [n];
+  let evars := match levars with Some l => to_ident_list l | None => [] end in
+  let s := { evars := evars; prems := Target n } in
+  let name := match a with
+              | AsNone => Fresh.in_goal @H
+              | AsAuto x => to_ident x
+              | AsIdent x => to_ident x
+              end in
+  espec_gen h s @H_temp name false.
 
 (* * Notations *)
 
+(* The notations between the BEGIN/END markers are generated by
+   resources/gen_especialize_notations.py (make notations). Do not edit
+   them by hand. *)
+
+(* Name used by "as ?": H_spec_ for the hypothesis or constant H. *)
 Ltac gen_hyp_name h := match goal with
                        | |- _ => let _ := is_var h in fresh h "_spec_"
                        | |- _ => fresh "H_spec_"
                        end.
-Ltac dummy_term := constr:(Prop).
 
-(* TODO only one integer, + evars + as => create a subgoal that wioll
-   be added as hyp, h is not specialized. Since a new hyp is created,
-   the "as" field is mandatory. *)
-
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
-  let tac := ltac2:(h n levars newH |- call_premise_ltac2_gen h n levars newH) in
-  tac h n levars newH.
-
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "as" ident(newH) :=
-  let tac := ltac2:(h n levars newH |- call_premise_ltac2_gen h n levars newH) in
-  let levars := dummy_term in       (* something that is not a list. *)
-  tac h n levars newH.
-
-(* Explicitely asking for a autogen name, this is discouraged unless
-   you use another naming mechanism e.g. LibHyps's "/n" tactical. *)
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "with" ne_ident_list_sep(levars,",") "as" "?" :=
-  let tac := ltac2:(h n levars newH |- call_premise_ltac2_gen h n levars newH) in
-  let newH := fresh "HHH" in
-  tac h n levars newH.
-
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "as" "?" :=
-  let tac := ltac2:(h n levars newH |- call_premise_ltac2_gen h n levars newH) in
-  let levars := dummy_term in       (* something that is not a list. *)
-  let newH := fresh "HHH" in
-  tac h n levars newH.
-
-(* VERSION WITHOUT "AS". Should it be forbidden? *)
-(* TODO only one integer, + evars + as => create a subgoal that wioll be added as hyp, h is not specialized *)
-Tactic Notation "assert" "premise" int(n) "of" constr(h) "with" ne_ident_list_sep(levars,",") :=
-  let tac := ltac2:(h n levars newH |- call_premise_ltac2_gen h n levars newH) in
-  let newH := dummy_term in
-  tac h n levars newH.
+(* BEGIN GENERATED NOTATIONS *)
+(* assert premise, 0 instantiation(s) *)
 
 Tactic Notation "assert" "premise" int(n) "of" constr(h) :=
-  let tac := ltac2:(h n levars newH |- call_premise_ltac2_gen h n levars newH) in
-  let levars := dummy_term in       (* something that is not a list. *)
-  let newH := dummy_term in
-  tac h n levars newH.
+  let tac := ltac2:(n h |- prem_ltac1 h [] n None AsNone) in
+  tac n h.
 
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "as" ident(newH) :=
+  let tac := ltac2:(n h newH |- prem_ltac1 h [] n None (AsIdent newH)) in
+  tac n h newH.
 
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "as" "?" :=
+  let newH := fresh "HHH" in
+  let tac := ltac2:(n h newH |- prem_ltac1 h [] n None (AsAuto newH)) in
+  tac n h ident:(newH).
 
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(n h levars |- prem_ltac1 h [] n (Some levars) AsNone) in
+  tac n h levars.
 
-(* ESPECIALIZE AT *)
-(* ********************* *)
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(n h levars newH |- prem_ltac1 h [] n (Some levars) (AsIdent newH)) in
+  tac n h levars newH.
 
-Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") "as" ident(newH) :=
-  let tac := ltac2:(h li levars newH |- call_specialize_ltac2_gen h li levars newH false) in
-  tac h li levars newH.
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := fresh "HHH" in
+  let tac := ltac2:(n h levars newH |- prem_ltac1 h [] n (Some levars) (AsAuto newH)) in
+  tac n h levars ident:(newH).
 
-Tactic Notation "especialize" constr(h) "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
-  let tac := ltac2:(h li levars newH |- call_specialize_ltac2_gen h li levars newH false) in
-  tac h li levars newH.
+(* especialize, 0 instantiation(s) *)
 
+Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h levars |- espec_ltac1 h [] PNone (Some levars) AsNone) in
+  tac h levars.
 
-Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") "as" "?" :=
-  let tac := ltac2:(h li levars newH |- call_specialize_ltac2_gen h li levars newH false) in
-  let newH := gen_hyp_name h in
-  tac h li levars ident:(newH).
-
-Tactic Notation "especialize" constr(h) "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" "?" :=
-  let tac := ltac2:(h li levars newH |- call_specialize_ltac2_gen h li levars newH false) in
-  let newH := gen_hyp_name h in
-  tac h li levars ident:(newH).
-
-(* ********************* *)
-Tactic Notation "especialize" constr(h) "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") :=
-  let tac := ltac2:(h li levars newH |- call_specialize_ltac2_gen h li levars newH true) in
-  let dummy_id := gen_hyp_name h in
-  tac h li levars ident:(dummy_id).
-
-Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") :=
-  let tac := ltac2:(h li levars newH |- call_specialize_ltac2_gen h li levars newH true) in
-  let dummy_id := gen_hyp_name h in
-  tac h li levars ident:(dummy_id).
-
-(* ********************* *)
 Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
-  let tac := ltac2:(h li levars newH |- call_specialize_ltac2_gen h li levars newH false) in
-  let li := dummy_term in       (* something that is not a list. *)
-  tac h li levars newH.
+  let tac := ltac2:(h levars newH |- espec_ltac1 h [] PNone (Some levars) (AsIdent newH)) in
+  tac h levars newH.
 
 Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "as" "?" :=
-  let tac := ltac2:(h li levars newH |- call_specialize_ltac2_gen h li levars newH false) in
-  let li := dummy_term in       (* something that is not a list. *)
   let newH := gen_hyp_name h in
+  let tac := ltac2:(h levars newH |- espec_ltac1 h [] PNone (Some levars) (AsAuto newH)) in
+  tac h levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "at" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h li |- espec_ltac1 h [] (PAt li) None AsNone) in
+  tac h li.
+
+Tactic Notation "especialize" constr(h) "at" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h li newH |- espec_ltac1 h [] (PAt li) None (AsIdent newH)) in
+  tac h li newH.
+
+Tactic Notation "especialize" constr(h) "at" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h li newH |- espec_ltac1 h [] (PAt li) None (AsAuto newH)) in
+  tac h li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h li levars |- espec_ltac1 h [] (PAt li) (Some levars) AsNone) in
+  tac h li levars.
+
+Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h levars li |- espec_ltac1 h [] (PAt li) (Some levars) AsNone) in
+  tac h levars li.
+
+Tactic Notation "especialize" constr(h) "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h li levars newH |- espec_ltac1 h [] (PAt li) (Some levars) (AsIdent newH)) in
+  tac h li levars newH.
+
+Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h levars li newH |- espec_ltac1 h [] (PAt li) (Some levars) (AsIdent newH)) in
+  tac h levars li newH.
+
+Tactic Notation "especialize" constr(h) "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h li levars newH |- espec_ltac1 h [] (PAt li) (Some levars) (AsAuto newH)) in
   tac h li levars ident:(newH).
 
-(* ********************* *)
-Tactic Notation "especialize" constr(h) "at" ne_integer_list_sep(li,",") "as" ident(newH) :=
-    let tac := ltac2:(h li levars newH |- call_specialize_ltac2_gen h li levars newH false) in
-    let levars := dummy_term in       (* something that is not a list. *)
-    tac h li levars newH.
-
-(* ********************* *)
-Tactic Notation "especialize" constr(h) "at" ne_integer_list_sep(li,",") "as" "?" :=
-    let tac := ltac2:(h li levars newH |- call_specialize_ltac2_gen h li levars newH false) in
-    let levars := dummy_term in       (* something that is not a list. *)
-    let newH := gen_hyp_name h in
-    tac h li levars ident:(newH).
-
-(* ********************* *)
-Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") :=
-  let tac := ltac2:(h li levars newH |- call_specialize_ltac2_gen h li levars newH true) in
-  let li := dummy_term  in       (* something that is not a list. *)
-  let dummy_id := gen_hyp_name h in
-  tac h li levars ident:(dummy_id).
-
-(* ********************* *)
-Tactic Notation "especialize" constr(h) "at" ne_integer_list_sep(li,",") :=
-    let tac := ltac2:(h li levars newH |- call_specialize_ltac2_gen h li levars newH true) in
-    let levars := dummy_term in       (* something that is not a list. *)
-    let dummy_id := gen_hyp_name h in
-    tac h li levars ident:(dummy_id).
-
-
-
-
-(* ESPECIALIZE UNTIL *)
-(* ********************* *)
-(* at * is actually a special case of until *)
-Tactic Notation "especialize" constr(h) "at" "*" "with"  ne_ident_list_sep(levars,",") :=
-    let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH true true) in
-    let dummy_id := gen_hyp_name h in
-    let li := dummy_term in
-    tac h li levars ident:(dummy_id).
-
-Tactic Notation "especialize" constr(h) "with"  ne_ident_list_sep(levars,",") "at" "*" :=
-    let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH true true) in
-    let dummy_id := gen_hyp_name h in
-    let li := dummy_term in
-    tac h li levars ident:(dummy_id).
-
-Tactic Notation "especialize" constr(h) "at" "*" "with"  ne_ident_list_sep(levars,",") "as" ident(newH)
-  :=
-    let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false true) in
-    let li := dummy_term in
-    tac h li levars newH.
-
-Tactic Notation "especialize" constr(h) "with"  ne_ident_list_sep(levars,",") "at" "*" "as" ident(newH) :=
-    let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false true) in
-    let li := dummy_term in
-    tac h li levars newH.
-
-
-Tactic Notation "especialize" constr(h) "with"  ne_ident_list_sep(levars,",") "at" "*" "as" "?" :=
-    let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false true) in
-    let dummy_id := gen_hyp_name h in
-    let li := dummy_term in
-    tac h li levars ident:(dummy_id).
-
-Tactic Notation "especialize" constr(h) "at" "*" "with"  ne_ident_list_sep(levars,",") "as" "?" :=
-    let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false true) in
-    let dummy_id := gen_hyp_name h in
-    let li := dummy_term in
-    tac h li levars ident:(dummy_id).
-
-Tactic Notation "especialize" constr(h) "at" "*" "as" ident(newH) :=
-    let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false true) in
-    let levars := dummy_term in       (* something that is not a list. *)
-    let li := dummy_term in
-    tac h li levars newH.
-
-Tactic Notation "especialize" constr(h) "at" "*" "as" "?" :=
-    let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false true) in
-    let levars := dummy_term in       (* something that is not a list. *)
-    let dummy_id := gen_hyp_name h in
-    let li := dummy_term in
-    tac h li levars ident:(dummy_id).
+Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h levars li newH |- espec_ltac1 h [] (PAt li) (Some levars) (AsAuto newH)) in
+  tac h levars li ident:(newH).
 
 Tactic Notation "especialize" constr(h) "at" "*" :=
-    let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH true true) in
-    let levars := dummy_term in       (* something that is not a list. *)
-    let dummy_id := gen_hyp_name h in
-    let li := dummy_term in
-    tac h li levars ident:(dummy_id).
+  let tac := ltac2:(h |- espec_ltac1 h [] PAll None AsNone) in
+  tac h.
 
+Tactic Notation "especialize" constr(h) "at" "*" "as" ident(newH) :=
+  let tac := ltac2:(h newH |- espec_ltac1 h [] PAll None (AsIdent newH)) in
+  tac h newH.
+
+Tactic Notation "especialize" constr(h) "at" "*" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h newH |- espec_ltac1 h [] PAll None (AsAuto newH)) in
+  tac h ident:(newH).
+
+Tactic Notation "especialize" constr(h) "at" "*" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h levars |- espec_ltac1 h [] PAll (Some levars) AsNone) in
+  tac h levars.
+
+Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "at" "*" :=
+  let tac := ltac2:(h levars |- espec_ltac1 h [] PAll (Some levars) AsNone) in
+  tac h levars.
+
+Tactic Notation "especialize" constr(h) "at" "*" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h levars newH |- espec_ltac1 h [] PAll (Some levars) (AsIdent newH)) in
+  tac h levars newH.
+
+Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "at" "*" "as" ident(newH) :=
+  let tac := ltac2:(h levars newH |- espec_ltac1 h [] PAll (Some levars) (AsIdent newH)) in
+  tac h levars newH.
+
+Tactic Notation "especialize" constr(h) "at" "*" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h levars newH |- espec_ltac1 h [] PAll (Some levars) (AsAuto newH)) in
+  tac h levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "at" "*" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h levars newH |- espec_ltac1 h [] PAll (Some levars) (AsAuto newH)) in
+  tac h levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "until" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h li |- espec_ltac1 h [] (PUntil li) None AsNone) in
+  tac h li.
+
+Tactic Notation "especialize" constr(h) "until" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h li newH |- espec_ltac1 h [] (PUntil li) None (AsIdent newH)) in
+  tac h li newH.
+
+Tactic Notation "especialize" constr(h) "until" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h li newH |- espec_ltac1 h [] (PUntil li) None (AsAuto newH)) in
+  tac h li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h li levars |- espec_ltac1 h [] (PUntil li) (Some levars) AsNone) in
+  tac h li levars.
+
+Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h levars li |- espec_ltac1 h [] (PUntil li) (Some levars) AsNone) in
+  tac h levars li.
 
 Tactic Notation "especialize" constr(h) "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
-  let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false false) in
+  let tac := ltac2:(h li levars newH |- espec_ltac1 h [] (PUntil li) (Some levars) (AsIdent newH)) in
   tac h li levars newH.
 
 Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") "as" ident(newH) :=
-  let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false false) in
-  tac h li levars newH.
+  let tac := ltac2:(h levars li newH |- espec_ltac1 h [] (PUntil li) (Some levars) (AsIdent newH)) in
+  tac h levars li newH.
 
 Tactic Notation "especialize" constr(h) "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" "?" :=
-  let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false false) in
-  let nme := gen_hyp_name h in
-  tac h li levars ident:(nme).
-
-Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") "as" "?" :=
-  let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false false) in
-  let nme := gen_hyp_name h in
-  tac h li levars ident:(nme).
-
-
-Tactic Notation "especialize" constr(h) "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") :=
-  let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH true false) in
-  let nme := gen_hyp_name h in
-  tac h li levars ident:(nme).
-
-Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") :=
-  let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH true false) in
-  let nme := gen_hyp_name h in
-  tac h li levars ident:(nme).
-
-Tactic Notation "especialize" constr(h) "until" ne_integer_list_sep(li,",") "as"  ident(newH) :=
-  let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false false) in
-  let levars := dummy_term in
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h li levars newH |- espec_ltac1 h [] (PUntil li) (Some levars) (AsAuto newH)) in
   tac h li levars ident:(newH).
 
-Tactic Notation "especialize" constr(h) "until" ne_integer_list_sep(li,",") "as"  "?" :=
-  let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH false false) in
-  let nme := gen_hyp_name h in
-  let levars := dummy_term in
-  tac h li levars ident:(nme).
-
-Tactic Notation "especialize" constr(h) "until" ne_integer_list_sep(li,",") :=
-  let tac := ltac2:(h li levars newH |- call_specialize_until_ltac2_gen h li levars newH true false) in
-  let nme := gen_hyp_name h in
-  let levars := dummy_term in
-  tac h li levars ident:(nme).
+Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h levars li newH |- espec_ltac1 h [] (PUntil li) (Some levars) (AsAuto newH)) in
+  tac h levars li ident:(newH).
+(* END GENERATED NOTATIONS *)

@@ -1,5 +1,5 @@
 
-.PHONY: tests LibHyps test-installed test-installed-docker
+.PHONY: tests LibHyps test-installed test-installed-docker notations
 
 lib: sanity
 	make -C LibHyps
@@ -50,6 +50,11 @@ test-installed-docker:
 	      ./tests/installed/test_installed.sh' \
 	  || { echo "===== FAILED with $(ROCQ_IMAGE):$$v"; exit 1; }; \
 	done
+
+# Regenerate the Ltac1 notations of especialize / assert premise
+# (between the markers in LibHyps/Especialize.v).
+notations:
+	./resources/gen_especialize_notations.py LibHyps/Especialize.v
 
 sanity:
 	@./testDebug.sh

@@ -893,5 +893,8 @@ Proof.
   Fail especialize H at 0.          (* numbers start at 1 *)
   Fail especialize H at 2,2.        (* duplicate *)
   Fail assert premise 0 of H.
+  assert premise 1 of H as ?;
+    [ admit | match type of HHH with forall n _ : nat, n > 0 => idtac | _ => fail "Test failed!" end ].
+  Undo.
   exact I.
 Qed.
