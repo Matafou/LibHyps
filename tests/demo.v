@@ -281,8 +281,9 @@ Proof.
   (* Show 4. *)
   Undo.
 
-  (* Note that non dependent variables must be given in order: *)
-  Fail especialize H3 with n,p,m until 3.
+  (* Variables can be given in any order: *)
+  especialize H3 with n,p,m until 3.
+  Undo.
 
 
   (* VARIABLES MIXED WITH HYPOTHESIS. *)

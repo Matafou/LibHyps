@@ -30,8 +30,16 @@ Lemma foo: forall x y : nat,
         -> hidden_product) -> False.
 Proof.
   intros x y H. 
-  (* evar names must be given in order. *)
-  Fail especialize H at * with n,p,m.
+  (* evar names can be given in any order. *)
+  especialize H at * with n,p,m.
+  5:{
+    match goal with
+      H1 : ?n < ?m
+        , H2 : ?n <= ?m
+          , H3 : ?p > 0
+            , H4 : ?p > 2 |- _ => idtac
+  end. admit. }
+  Undo 5.
   (* Fail especialize (let x:=not_eq_S in x) with n,m at *. *)
   especialize H at * with n,m,p.
   5:{
@@ -867,6 +875,10 @@ Proof.
   especialize H with n until 1 as h;
     [ admit | match type of h with forall m : nat, m > 0 -> _ = m => idtac | _ => fail "Test failed!" end ].
   Undo.
+  (* names in any order. *)
+  especialize H with m,n at 1 as h;
+    [ admit | match type of h with ?m > 0 -> _ = ?m => idtac | _ => fail "Test failed!" end ].
+  Undo.
   exact I.
 Abort.
 
@@ -874,7 +886,8 @@ Lemma test_espec_errors: (forall n m:nat, n > 0 -> m > 0 -> n = m) -> True.
 Proof.
   intros H.
   Fail especialize H with p at 1.   (* no such variable *)
-  Fail especialize H with m,n at 1. (* variables not in order *)
+  Fail especialize H with n,n at 1. (* only one variable named n *)
+  Fail especialize H with n at 1,3. (* only 2 premises *)
   Fail especialize H at 3.          (* only 2 premises *)
   Fail especialize H until 3.
   Fail especialize H at 0.          (* numbers start at 1 *)

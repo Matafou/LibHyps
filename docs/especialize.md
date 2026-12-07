@@ -56,7 +56,8 @@ especialize H with x,y at *.
 especialize H until 2 with x,y.
 ```
 
-Names after `with` must follow the order of quantifiers in the hypothesis.
+Names after `with` can be given in any order. If several quantifiers have the
+same name, each occurrence of the name after `with` targets the next one.
 Variables not listed remain quantified in the subgoals and in the
 specialized hypothesis.
 
@@ -130,8 +131,7 @@ Qed.
 
 - `especialize` is intended for forward reasoning on heavily quantified
   hypotheses or lemmas.
-- Numeric lists are sorted internally, but variables passed with `with` must
-  follow quantifier order.
+- Numeric lists and variables passed with `with` can be given in any order.
 - If a variable is not listed with `with`, it remains quantified; this avoids
   many unexpected failures, but can produce a subgoal that is too general.
 - If the target is not a hypothesis from the context, use an `as name`
