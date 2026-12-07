@@ -83,10 +83,14 @@ H: ∀ x y z, H1 x -> H3 x y -> C x y z
 
 Variants
 + `especialize H at 2 as h.` specializes a *copy* of `H` named `h`.
-  Leaves `H` unchanged. quantifying them.
+  Leaves `H` unchanged.
 + `especialize H at 2,3.`
 + `especialize H at *.` means specialize *all* premises
 + `especialize H until 2.` all premises until the 2nd.
++ `especialize H (x:=0) at 2.` first instantiates `x` with `0`, as
+  `specialize H with (x:=0)` would. Up to 5 such instantiations can be
+  given, right after `H`. Premise numbers still refer to `H` as written.
+  Write `with x` (see below) rather than `(x:=_)`.
 
 + By default all non-dependent hypothesis of `H` are left quantified
   (hence its type above `∀ x y z, H1 -> H2`). But you can specify the
@@ -106,7 +110,7 @@ Variants
     ```
     (where H1 and H3 reference `?y` now).
     
-  + Several evars can be specified, they must be in order:
+  + Several evars can be specified, in any order:
 
     ```especialize H at 2 with x,y.```
 
@@ -172,6 +176,27 @@ first one unprovable):
   ============================
   x > 1
 ```
+
+## The assert premise tactic
+
+With the same `H`:
+
+```
+assert premise 2 of H.
+```
+
+creates a subgoal `∀ y, H2 y` (variables not occurring in it are
+dropped) and, once it is proved, adds it as a new hypothesis. `H` is
+left unchanged.
+
+Variants
++ `assert premise 2 of H as h.` names the new hypothesis `h` (`as ?`
+  names it `H_prem_`).
++ `assert premise 1 -> 3 of H.` the subgoal has the first premise as
+  hypothesis: `∀ x y, H1 x -> H3 x y`.
++ `assert premise 2 of H with y.` `y` becomes an evar, as with
+  `especialize`: `H2 ?y`.
++ `assert premise 3 of H (x:=0).` instantiates `x` first: `∀ y, H3 0 y`.
 
 
 ## QUICK REF: Pre-defined tacticals /s /n...

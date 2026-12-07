@@ -1,7 +1,10 @@
-# this is a mirror of an opam description file in the
-# opam-coq-archive at:
-# https://github.com/coq/opam-coq-archive/tree/master/released/packages/coq-libhyps
-# the latter being official and probably more up to date.
+# Source of truth for the opam description of rocq-libhyps.
+#
+# The files published in https://github.com/rocq-prover/opam
+# (released/packages/rocq-libhyps/rocq-libhyps.X.Y.Z/opam) are generated
+# from this file by resources/release_opam.sh, which adds the "date:"
+# tag and the url {} section. Do not edit the published files by hand:
+# change this file, then regenerate. See docs/releasing.md.
 
 opam-version: "2.0"
 maintainer: "Pierre.Courtieu@lecnam.net"
@@ -10,7 +13,7 @@ synopsis: "Hypotheses manipulation library"
 homepage: "https://github.com/Matafou/LibHyps"
 dev-repo: "git+https://github.com/Matafou/LibHyps.git"
 bug-reports: "https://github.com/Matafou/LibHyps/issues"
-doc: "https://github.com/Matafou/LibHyps/blob/master/Demo/demo.v"
+doc: "https://github.com/Matafou/LibHyps/blob/master/tests/demo.v"
 license: "MIT"
 
 build: [
@@ -19,16 +22,13 @@ build: [
 ]
 
 run-test: [
-  ["./configure.sh"]
-  [make "-j%{jobs}%"]
   [make "tests"]
 ]
 
 install: [make "install"]
 
 depends: [
-  "ocaml"
-  "rocq-core" { (>= "9.0" ) | ( = "dev") }
+  "rocq-core" { >= "9.0" }
   "rocq-stdlib"
 ]
 
@@ -36,7 +36,7 @@ tags: [
   "keyword:proof environment manipulation"
   "keyword:forward reasoning"
   "keyword:hypothesis naming"
-  "category:Miscellaneous/Coq Tactics Library"
+  "category:Miscellaneous/Coq Extensions"
   "logpath:LibHyps"
 ]
 

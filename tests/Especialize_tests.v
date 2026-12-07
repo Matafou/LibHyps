@@ -30,8 +30,16 @@ Lemma foo: forall x y : nat,
         -> hidden_product) -> False.
 Proof.
   intros x y H. 
-  (* evar names must be given in order. *)
-  Fail especialize H at * with n,p,m.
+  (* evar names can be given in any order. *)
+  especialize H at * with n,p,m.
+  5:{
+    match goal with
+      H1 : ?n < ?m
+        , H2 : ?n <= ?m
+          , H3 : ?p > 0
+            , H4 : ?p > 2 |- _ => idtac
+  end. admit. }
+  Undo 5.
   (* Fail especialize (let x:=not_eq_S in x) with n,m at *. *)
   especialize H at * with n,m,p.
   5:{
@@ -851,3 +859,131 @@ Proof.
   exact I.
 Qed.
 
+
+(* Regression tests for the fix-especialize branch. *)
+Lemma test_espec_star_as_auto: (forall n m:nat, n > 0 -> m > 0 -> n = m) -> True.
+Proof.
+  intros H.
+  (* "as ?" must produce a name derived from H, in both orders. *)
+  especialize H with n at * as ?;
+    [ admit | admit | match type of H_spec_ with forall m : nat, _ = m => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  especialize H at * with n as ?;
+    [ admit | admit | match type of H_spec_ with forall m : nat, _ = m => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  (* "with" before "until" is accepted. *)
+  especialize H with n until 1 as h;
+    [ admit | match type of h with forall m : nat, m > 0 -> _ = m => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  (* names in any order. *)
+  especialize H with m,n at 1 as h;
+    [ admit | match type of h with ?m > 0 -> _ = ?m => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  exact I.
+Abort.
+
+Lemma test_espec_errors: (forall n m:nat, n > 0 -> m > 0 -> n = m) -> True.
+Proof.
+  intros H.
+  Fail especialize H with p at 1.   (* no such variable *)
+  Fail especialize H with n,n at 1. (* only one variable named n *)
+  Fail especialize H with n at 1,3. (* only 2 premises *)
+  Fail especialize H at 3.          (* only 2 premises *)
+  Fail especialize H until 3.
+  Fail especialize H at 0.          (* numbers start at 1 *)
+  Fail especialize H at 2,2.        (* duplicate *)
+  (* errors can be caught *)
+  try especialize H at 3.
+  try assert premise 3 of H.
+  first [ especialize H at 3 | idtac ].
+  Fail assert premise 0 of H.
+  Fail assert premise 2 -> 1 of H.  (* not increasing *)
+  Fail assert premise 3 of H.
+  Fail assert premise 1 of H with p. (* no such variable *)
+  assert premise 1 of H as ?;
+    [ admit | match type of H_prem_ with forall n : nat, n > 0 => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  assert premise 1 of PeanoNat.Nat.min_l as ?;
+    [ admit | match type of min_l_prem_ with forall n m : nat, n <= m => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  exact I.
+Qed.
+
+Lemma test_assert_premise_dep: (forall (A:Type) (a:A), a = a -> False) -> True.
+Proof.
+  intros H.
+  (* a cannot become an evar, since A is quantified. *)
+  Fail assert premise 1 of H with a.
+  assert premise 1 of H with A as h;
+    [ match goal with |- forall a : ?A, a = a => is_evar A | _ => fail "Test failed!" end | ].
+  Undo.
+  assert premise 1 of H with A,a as h;
+    [ match goal with |- ?a = ?a => is_evar a | _ => fail "Test failed!" end | ].
+  Undo.
+  exact I.
+Qed.
+
+(* Direct instantiations: especialize H (x:=v) ... *)
+Lemma test_espec_inst: forall x y : nat,
+    (forall (n m p :nat) (hhh:n < m) (iii:n <= m),
+        p > 0
+        -> p > 2
+        -> p > 1
+        -> hidden_product) -> False.
+Proof.
+  intros x y H.
+  (* replace H *)
+  especialize H (n:=1) (m:=2);
+    [ match type of H with forall p : nat, 1 < 2 -> 1 <= 2 -> p > 0 -> _ => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  (* with other clauses; premise numbers refer to H before instantiation *)
+  especialize H (n:=1) (m:=2) at 1 as h;
+    [ match goal with |- 1 < 2 => idtac | _ => fail "Test failed!" end;
+      assert_fails (clear H0) (* the temporary copy of H is removed *)
+    | match type of h with forall p : nat, 1 <= 2 -> p > 0 -> _ => idtac | _ => fail "Test failed!" end;
+      assert_fails (clear H0) ].
+  Undo.
+  especialize H (p:=3) at 2 with n as h;
+    [ match goal with |- ?n <= _ => is_evar n end
+    | match type of h with forall m : nat, _ < m -> 3 > 0 -> 3 > 2 -> 3 > 1 -> hidden_product => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  (* instantiating a named premise shifts the numbers of the following ones *)
+  especialize H (n:=1) (m:=2) (hhh:=PeanoNat.Nat.lt_succ_diag_r 1) at 2 as h;
+    [ match goal with |- 1 <= 2 => idtac | _ => fail "Test failed!" end
+    | match type of h with forall p : nat, p > 0 -> _ => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  (* values are terms at level 200: no parentheses needed *)
+  especialize H (n:=1) (m:=1+1) at 1 as h;
+    [ match goal with |- 1 < 1 + 1 => idtac | _ => fail "Test failed!" end
+    | match type of h with forall p : nat, 1 <= 1 + 1 -> _ => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  (* on a term *)
+  especialize (let z := H in z) (n:=1) until 1 as h;
+    [ match goal with |- 1 < _ => idtac | _ => fail "Test failed!" end
+    | match type of h with forall m p : nat, 1 <= m -> _ => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  (* assert premise *)
+  assert premise 2 of H (n:=1) as h;
+    [ match goal with |- forall m : nat, 1 <= m => idtac | _ => fail "Test failed!" end
+    | match type of h with forall m : nat, 1 <= m => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  assert premise 2 of H (n:=1) with m as h;
+    [ match goal with |- 1 <= ?m => is_evar m | _ => fail "Test failed!" end
+    | match type of h with 1 <= ?m => is_evar m | _ => fail "Test failed!" end ].
+  Undo.
+  assert premise 1 -> 2 of H (n:=1) with m as h;
+    [ match goal with |- 1 < ?m -> 1 <= ?m => is_evar m | _ => fail "Test failed!" end | ].
+  Undo.
+  assert premise 1 -> 4 of H (n:=1) (m:=2) as h;
+    [ match goal with |- forall p : nat, 1 < 2 -> p > 2 => idtac | _ => fail "Test failed!" end | ].
+  Undo.
+  Fail assert premise 1 of H (hhh:=PeanoNat.Nat.lt_succ_diag_r 1).  (* instantiated *)
+  Fail assert premise 2 of H (n:=1) with n.  (* both *)
+  (* errors *)
+  Fail especialize H (hhh:=PeanoNat.Nat.lt_succ_diag_r 1) at 1.  (* instantiated *)
+  Fail especialize H (n:=1) with n.  (* both *)
+  Fail especialize H (q:=1).  (* no such binder *)
+  Fail especialize H (n:=1) at 9.
+  Fail especialize H (p:=_). (* use "with p" instead *)
+  (* More than 5 direct instantiations is a syntax error (not testable with Fail). *)
+Abort.

@@ -9,3 +9,4 @@ LibHyps/_CoqProject
 LibHyps/Makefile
 LibHyps/Makefile.conf
 LibHyps/CoqMakefile
+_release/
