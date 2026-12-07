@@ -119,7 +119,7 @@ def premise_notations():
                 def call(ilist, w=w, a=a):
                     return f"prem_ltac1 h {ilist} n {w} {a}"
 
-                auto = 'fresh "HHH"' if asc and asc[3] else None
+                auto = "gen_prem_name h" if asc and asc[3] else None
                 out.append(notation(head, ["n", "h"], k, clauses, call, auto))
     return out
 

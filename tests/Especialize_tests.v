@@ -894,7 +894,10 @@ Proof.
   Fail especialize H at 2,2.        (* duplicate *)
   Fail assert premise 0 of H.
   assert premise 1 of H as ?;
-    [ admit | match type of HHH with forall n _ : nat, n > 0 => idtac | _ => fail "Test failed!" end ].
+    [ admit | match type of H_prem_ with forall n _ : nat, n > 0 => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  assert premise 1 of PeanoNat.Nat.min_l as ?;
+    [ admit | match type of min_l_prem_ with forall n m : nat, n <= m => idtac | _ => fail "Test failed!" end ].
   Undo.
   exact I.
 Qed.
