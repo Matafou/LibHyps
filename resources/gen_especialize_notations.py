@@ -23,7 +23,7 @@ clauses are present) is passed as Ltac2 constructors.
 
 import sys
 
-MAX_INST = 0
+MAX_INST = 5
 
 # Clauses about premises: (grammar tokens, Ltac1 variables, Ltac2 prem_arg).
 PREM_CLAUSES = [
@@ -48,7 +48,8 @@ def inst_clause(k):
     """Grammar tokens, Ltac1 variables and Ltac2 list for k instantiations."""
     toks, vars_, pairs = [], [], []
     for i in range(1, k + 1):
-        toks.append(f'"(" ident(x{i}) ":=" open_constr(v{i}) ")"')
+        # lconstr: "(x:=f a)" needs no parentheses around "f a".
+        toks.append(f'"(" ident(x{i}) ":=" lconstr(v{i}) ")"')
         vars_ += [f"x{i}", f"v{i}"]
         pairs.append(f"(x{i}, v{i})")
     return toks, vars_, "[" + "; ".join(pairs) + "]"

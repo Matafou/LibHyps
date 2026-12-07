@@ -898,3 +898,56 @@ Proof.
   Undo.
   exact I.
 Qed.
+
+(* Direct instantiations: especialize H (x:=v) ... *)
+Lemma test_espec_inst: forall x y : nat,
+    (forall (n m p :nat) (hhh:n < m) (iii:n <= m),
+        p > 0
+        -> p > 2
+        -> p > 1
+        -> hidden_product) -> False.
+Proof.
+  intros x y H.
+  (* replace H *)
+  especialize H (n:=1) (m:=2);
+    [ match type of H with forall p : nat, 1 < 2 -> 1 <= 2 -> p > 0 -> _ => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  (* with other clauses; premise numbers refer to H before instantiation *)
+  especialize H (n:=1) (m:=2) at 1 as h;
+    [ match goal with |- 1 < 2 => idtac | _ => fail "Test failed!" end;
+      assert_fails (clear H0) (* the temporary copy of H is removed *)
+    | match type of h with forall p : nat, 1 <= 2 -> p > 0 -> _ => idtac | _ => fail "Test failed!" end;
+      assert_fails (clear H0) ].
+  Undo.
+  especialize H (p:=3) at 2 with n as h;
+    [ match goal with |- ?n <= _ => is_evar n end
+    | match type of h with forall m : nat, _ < m -> 3 > 0 -> 3 > 2 -> 3 > 1 -> hidden_product => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  (* instantiating a named premise shifts the numbers of the following ones *)
+  especialize H (n:=1) (m:=2) (hhh:=PeanoNat.Nat.lt_succ_diag_r 1) at 2 as h;
+    [ match goal with |- 1 <= 2 => idtac | _ => fail "Test failed!" end
+    | match type of h with forall p : nat, p > 0 -> _ => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  (* values are terms at level 200: no parentheses needed *)
+  especialize H (n:=1) (m:=1+1) at 1 as h;
+    [ match goal with |- 1 < 1 + 1 => idtac | _ => fail "Test failed!" end
+    | match type of h with forall p : nat, 1 <= 1 + 1 -> _ => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  (* on a term *)
+  especialize (let z := H in z) (n:=1) until 1 as h;
+    [ match goal with |- 1 < _ => idtac | _ => fail "Test failed!" end
+    | match type of h with forall m p : nat, 1 <= m -> _ => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  (* assert premise *)
+  assert premise 2 of H (n:=1) as h;
+    [ match goal with |- 1 <= _ => idtac | _ => fail "Test failed!" end
+    | match type of h with forall m : nat, nat -> 1 < m -> 1 <= m => idtac | _ => fail "Test failed!" end ].
+  Undo.
+  (* errors *)
+  Fail especialize H (hhh:=PeanoNat.Nat.lt_succ_diag_r 1) at 1.  (* instantiated *)
+  Fail especialize H (n:=1) with n.  (* both *)
+  Fail especialize H (q:=1).  (* no such binder *)
+  Fail especialize H (n:=1) at 9.
+  Fail especialize H (p:=_). (* use "with p" instead *)
+  (* More than 5 direct instantiations is a syntax error (not testable with Fail). *)
+Abort.

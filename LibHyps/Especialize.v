@@ -201,10 +201,12 @@ Local Ltac2 check_plan (s:spec) (total:int) (names:ident list) (used:int list) :
   | Target t => check_used t
   end.
 
+Local Ltac2 nb_premises (tel:binder_info list) : int :=
+  List.length (List.filter (fun b => match b.(num) with Some _ => true | None => false end) tel).
+
 Local Ltac2 plan (s:spec) (tel:binder_info list) : action list :=
   let p := s.(prems) in
-  let total :=
-    List.length (List.filter (fun b => match b.(num) with Some _ => true | None => false end) tel) in
+  let total := nb_premises tel in
   let rec go tel names used :=
     match tel with
     | [] => check_plan s total names used; []
@@ -303,7 +305,7 @@ Local Ltac2 dest_var (c:constr) : ident :=
 (* Build the new hypothesis name (fresh), and replace h by it if
    replaceb. If h is not a variable, it is first copied as a temporary
    hypothesis whose base name is tmp. *)
-Local Ltac2 espec_gen (h:constr) (s:spec) (tmp:ident) (name:ident) (replaceb:bool) :=
+Local Ltac2 espec_gen_noinst (h:constr) (s:spec) (tmp:ident) (name:ident) (replaceb:bool) :=
   if is_var h
   then
     let h := dest_var h in
@@ -315,6 +317,87 @@ Local Ltac2 espec_gen (h:constr) (s:spec) (tmp:ident) (name:ident) (replaceb:boo
     let h' := Fresh.in_goal tmp in
     Std.specialize (h , Std.NoBindings) (Some (Std.IntroNaming (Std.IntroIdentifier h')));
     assert_evar name > [ espec_run h' s | Std.clear [h'] ].
+
+(* * Direct instantiations: especialize H (x:=v) ...
+
+   They are applied first, by the native "specialize H with (x:=v)",
+   which keeps the other binders (with their names) quantified. Then
+   the engine above is called on the result. *)
+
+(* The numbers of the premises of tel instantiated directly (by name,
+   the first binder with this name). *)
+Local Ltac2 instantiated_premises (tel:binder_info list) (names:ident list) : int list :=
+  let rec go tel names :=
+    match tel with
+    | [] => []
+    | b :: tel' =>
+        let by_name :=
+          match b.(bname) with
+          | Some x => remove_ident x names
+          | None => None
+          end in
+        match by_name with
+        | Some names' =>
+            match b.(num) with
+            | Some k => k :: go tel' names'
+            | None => go tel' names'
+            end
+        | None => go tel' names
+        end
+    end in
+  go tel names.
+
+(* The user's premise numbers refer to the hypothesis before the direct
+   instantiations, translate them for the hypothesis after them. *)
+Local Ltac2 renumber (tel:binder_info list) (names:ident list) (p:premises) : premises :=
+  let gone := instantiated_premises tel names in
+  let total := nb_premises tel in
+  let nb_gone_le k := List.length (List.filter (fun m => Int.le m k) gone) in
+  let check_exists k :=
+    if Int.gt k total
+    then user_error (fprintf "premise %i does not exist (the hypothesis has %i non-dependent premises)." k total)
+    else () in
+  let shift k :=
+    check_exists k;
+    if List.mem Int.equal k gone
+    then user_error (fprintf "premise %i is instantiated directly." k)
+    else Int.sub k (nb_gone_le k) in
+  match p with
+  | AtNums l => AtNums (List.map shift l)
+  | Until m => check_exists m; Until (Int.sub m (nb_gone_le m))
+  | All => All
+  | Target t => Target (shift t)
+  end.
+
+Local Ltac2 espec_gen (h:constr) (binds:(ident * constr) list) (s:spec) (tmp:ident) (name:ident) (replaceb:bool) :=
+  let name_of b := match b with (x, _) => x end in
+  List.iter (fun b =>
+               let x := name_of b in
+               if List.mem Ident.equal x (s.(evars))
+               then user_error (fprintf "%I is both instantiated and given after 'with'." x)
+               else ()) binds;
+  match binds with
+  | [] => espec_gen_noinst h s tmp name replaceb
+  | _ :: _ =>
+      let tel := telescope (Constr.type h) in
+      let s := { evars := s.(evars); prems := renumber tel (List.map name_of binds) (s.(prems)) } in
+      let bl := Std.ExplicitBindings
+                  (List.map (fun b => match b with (x, c) => (Std.NamedHyp x, c) end) binds) in
+      if Bool.and (is_var h) replaceb
+      then
+        (* specialize h in place, then replace it by the result. *)
+        (Std.specialize (h, bl) None;
+         espec_gen_noinst h s tmp name true)
+      else
+        (* h is kept: work on a specialized copy. *)
+        let h' := Fresh.in_goal tmp in
+        Std.specialize (h, bl) (Some (Std.IntroNaming (Std.IntroIdentifier h')));
+        espec_gen_noinst (Control.hyp h') s tmp name false;
+        (* Remove the copy, from the subgoals too. *)
+        Control.enter (fun () =>
+          if List.exist (fun d => match d with (x, _, _) => Ident.equal x h' end) (Control.hyps ())
+          then Std.clear [h'] else ())
+  end.
 
 (* Premise numbers given by the user: >= 1 and no duplicates. *)
 Local Ltac2 check_premise_numbers (li:int list) : unit :=
@@ -361,6 +444,8 @@ Local Ltac2 to_ident (x:Ltac1.t) : ident := Option.get (Ltac1.to_ident x).
 Local Ltac2 to_int (x:Ltac1.t) : int := Option.get (Ltac1.to_int x).
 Local Ltac2 to_ident_list (l:Ltac1.t) : ident list := List.map to_ident (Option.get (Ltac1.to_list l)).
 Local Ltac2 to_int_list (l:Ltac1.t) : int list := List.map to_int (Option.get (Ltac1.to_list l)).
+Local Ltac2 to_binds (l:(Ltac1.t * Ltac1.t) list) : (ident * constr) list :=
+  List.map (fun b => match b with (x, v) => (to_ident x, Option.get (Ltac1.to_constr v)) end) l.
 
 Local Ltac2 no_as_error () :=
   Control.zero (Tactic_failure (Some (fprintf "You must provide a name with 'as'."))).
@@ -369,6 +454,7 @@ Local Ltac2 no_as_error () :=
 Local Ltac2 espec_ltac1 (h:Ltac1.t) (binds:(Ltac1.t * Ltac1.t) list) (p:prem_arg)
   (levars:Ltac1.t option) (a:as_arg) : unit :=
   let h := Option.get (Ltac1.to_constr h) in
+  let binds := to_binds binds in
   let evars := match levars with Some l => to_ident_list l | None => [] end in
   let prems :=
     match p with
@@ -386,9 +472,9 @@ Local Ltac2 espec_ltac1 (h:Ltac1.t) (binds:(Ltac1.t * Ltac1.t) list) (p:prem_arg
   match a with
   | AsNone =>
       (* The new hypothesis is renamed as h at the end, any fresh name will do. *)
-      if is_var h then espec_gen h s @H (Fresh.in_goal @H_spec_) true else no_as_error ()
-  | AsAuto x => espec_gen h s @H (to_ident x) false
-  | AsIdent x => espec_gen h s @H (to_ident x) false
+      if is_var h then espec_gen h binds s @H (Fresh.in_goal @H_spec_) true else no_as_error ()
+  | AsAuto x => espec_gen h binds s @H (to_ident x) false
+  | AsIdent x => espec_gen h binds s @H (to_ident x) false
   end.
 
 (* assert premise n of h (x1:=v1)...(xk:=vk) with <levars> as <a>.
@@ -397,6 +483,7 @@ Local Ltac2 espec_ltac1 (h:Ltac1.t) (binds:(Ltac1.t * Ltac1.t) list) (p:prem_arg
 Local Ltac2 prem_ltac1 (h:Ltac1.t) (binds:(Ltac1.t * Ltac1.t) list) (n:Ltac1.t)
   (levars:Ltac1.t option) (a:as_arg) : unit :=
   let h := Option.get (Ltac1.to_constr h) in
+  let binds := to_binds binds in
   let n := to_int n in
   check_premise_numbers [n];
   let evars := match levars with Some l => to_ident_list l | None => [] end in
@@ -406,7 +493,7 @@ Local Ltac2 prem_ltac1 (h:Ltac1.t) (binds:(Ltac1.t * Ltac1.t) list) (n:Ltac1.t)
               | AsAuto x => to_ident x
               | AsIdent x => to_ident x
               end in
-  espec_gen h s @H_temp name false.
+  espec_gen h binds s @H_temp name false.
 
 (* * Notations *)
 
@@ -448,6 +535,146 @@ Tactic Notation "assert" "premise" int(n) "of" constr(h) "with" ne_ident_list_se
   let newH := fresh "HHH" in
   let tac := ltac2:(n h levars newH |- prem_ltac1 h [] n (Some levars) (AsAuto newH)) in
   tac n h levars ident:(newH).
+
+(* assert premise, 1 instantiation(s) *)
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" :=
+  let tac := ltac2:(n h x1 v1 |- prem_ltac1 h [(x1, v1)] n None AsNone) in
+  tac n h x1 v1.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "as" ident(newH) :=
+  let tac := ltac2:(n h x1 v1 newH |- prem_ltac1 h [(x1, v1)] n None (AsIdent newH)) in
+  tac n h x1 v1 newH.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "as" "?" :=
+  let newH := fresh "HHH" in
+  let tac := ltac2:(n h x1 v1 newH |- prem_ltac1 h [(x1, v1)] n None (AsAuto newH)) in
+  tac n h x1 v1 ident:(newH).
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(n h x1 v1 levars |- prem_ltac1 h [(x1, v1)] n (Some levars) AsNone) in
+  tac n h x1 v1 levars.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(n h x1 v1 levars newH |- prem_ltac1 h [(x1, v1)] n (Some levars) (AsIdent newH)) in
+  tac n h x1 v1 levars newH.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := fresh "HHH" in
+  let tac := ltac2:(n h x1 v1 levars newH |- prem_ltac1 h [(x1, v1)] n (Some levars) (AsAuto newH)) in
+  tac n h x1 v1 levars ident:(newH).
+
+(* assert premise, 2 instantiation(s) *)
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" :=
+  let tac := ltac2:(n h x1 v1 x2 v2 |- prem_ltac1 h [(x1, v1); (x2, v2)] n None AsNone) in
+  tac n h x1 v1 x2 v2.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "as" ident(newH) :=
+  let tac := ltac2:(n h x1 v1 x2 v2 newH |- prem_ltac1 h [(x1, v1); (x2, v2)] n None (AsIdent newH)) in
+  tac n h x1 v1 x2 v2 newH.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "as" "?" :=
+  let newH := fresh "HHH" in
+  let tac := ltac2:(n h x1 v1 x2 v2 newH |- prem_ltac1 h [(x1, v1); (x2, v2)] n None (AsAuto newH)) in
+  tac n h x1 v1 x2 v2 ident:(newH).
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(n h x1 v1 x2 v2 levars |- prem_ltac1 h [(x1, v1); (x2, v2)] n (Some levars) AsNone) in
+  tac n h x1 v1 x2 v2 levars.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(n h x1 v1 x2 v2 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2)] n (Some levars) (AsIdent newH)) in
+  tac n h x1 v1 x2 v2 levars newH.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := fresh "HHH" in
+  let tac := ltac2:(n h x1 v1 x2 v2 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2)] n (Some levars) (AsAuto newH)) in
+  tac n h x1 v1 x2 v2 levars ident:(newH).
+
+(* assert premise, 3 instantiation(s) *)
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" :=
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] n None AsNone) in
+  tac n h x1 v1 x2 v2 x3 v3.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "as" ident(newH) :=
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] n None (AsIdent newH)) in
+  tac n h x1 v1 x2 v2 x3 v3 newH.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "as" "?" :=
+  let newH := fresh "HHH" in
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] n None (AsAuto newH)) in
+  tac n h x1 v1 x2 v2 x3 v3 ident:(newH).
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 levars |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] n (Some levars) AsNone) in
+  tac n h x1 v1 x2 v2 x3 v3 levars.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] n (Some levars) (AsIdent newH)) in
+  tac n h x1 v1 x2 v2 x3 v3 levars newH.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := fresh "HHH" in
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] n (Some levars) (AsAuto newH)) in
+  tac n h x1 v1 x2 v2 x3 v3 levars ident:(newH).
+
+(* assert premise, 4 instantiation(s) *)
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" :=
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] n None AsNone) in
+  tac n h x1 v1 x2 v2 x3 v3 x4 v4.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "as" ident(newH) :=
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] n None (AsIdent newH)) in
+  tac n h x1 v1 x2 v2 x3 v3 x4 v4 newH.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "as" "?" :=
+  let newH := fresh "HHH" in
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] n None (AsAuto newH)) in
+  tac n h x1 v1 x2 v2 x3 v3 x4 v4 ident:(newH).
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 levars |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] n (Some levars) AsNone) in
+  tac n h x1 v1 x2 v2 x3 v3 x4 v4 levars.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] n (Some levars) (AsIdent newH)) in
+  tac n h x1 v1 x2 v2 x3 v3 x4 v4 levars newH.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := fresh "HHH" in
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] n (Some levars) (AsAuto newH)) in
+  tac n h x1 v1 x2 v2 x3 v3 x4 v4 levars ident:(newH).
+
+(* assert premise, 5 instantiation(s) *)
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" :=
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] n None AsNone) in
+  tac n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "as" ident(newH) :=
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] n None (AsIdent newH)) in
+  tac n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 newH.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "as" "?" :=
+  let newH := fresh "HHH" in
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] n None (AsAuto newH)) in
+  tac n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 ident:(newH).
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] n (Some levars) AsNone) in
+  tac n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] n (Some levars) (AsIdent newH)) in
+  tac n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH.
+
+Tactic Notation "assert" "premise" int(n) "of" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := fresh "HHH" in
+  let tac := ltac2:(n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH |- prem_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] n (Some levars) (AsAuto newH)) in
+  tac n h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars ident:(newH).
 
 (* especialize, 0 instantiation(s) *)
 
@@ -580,4 +807,729 @@ Tactic Notation "especialize" constr(h) "with" ne_ident_list_sep(levars,",") "un
   let newH := gen_hyp_name h in
   let tac := ltac2:(h levars li newH |- espec_ltac1 h [] (PUntil li) (Some levars) (AsAuto newH)) in
   tac h levars li ident:(newH).
+
+(* especialize, 1 instantiation(s) *)
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" :=
+  let tac := ltac2:(h x1 v1 |- espec_ltac1 h [(x1, v1)] PNone None AsNone) in
+  tac h x1 v1.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 newH |- espec_ltac1 h [(x1, v1)] PNone None (AsIdent newH)) in
+  tac h x1 v1 newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 newH |- espec_ltac1 h [(x1, v1)] PNone None (AsAuto newH)) in
+  tac h x1 v1 ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 levars |- espec_ltac1 h [(x1, v1)] PNone (Some levars) AsNone) in
+  tac h x1 v1 levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 levars newH |- espec_ltac1 h [(x1, v1)] PNone (Some levars) (AsIdent newH)) in
+  tac h x1 v1 levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 levars newH |- espec_ltac1 h [(x1, v1)] PNone (Some levars) (AsAuto newH)) in
+  tac h x1 v1 levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "at" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 li |- espec_ltac1 h [(x1, v1)] (PAt li) None AsNone) in
+  tac h x1 v1 li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "at" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 li newH |- espec_ltac1 h [(x1, v1)] (PAt li) None (AsIdent newH)) in
+  tac h x1 v1 li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "at" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 li newH |- espec_ltac1 h [(x1, v1)] (PAt li) None (AsAuto newH)) in
+  tac h x1 v1 li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 li levars |- espec_ltac1 h [(x1, v1)] (PAt li) (Some levars) AsNone) in
+  tac h x1 v1 li levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 levars li |- espec_ltac1 h [(x1, v1)] (PAt li) (Some levars) AsNone) in
+  tac h x1 v1 levars li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 li levars newH |- espec_ltac1 h [(x1, v1)] (PAt li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 li levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 levars li newH |- espec_ltac1 h [(x1, v1)] (PAt li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 levars li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 li levars newH |- espec_ltac1 h [(x1, v1)] (PAt li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 li levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 levars li newH |- espec_ltac1 h [(x1, v1)] (PAt li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 levars li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "at" "*" :=
+  let tac := ltac2:(h x1 v1 |- espec_ltac1 h [(x1, v1)] PAll None AsNone) in
+  tac h x1 v1.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "at" "*" "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 newH |- espec_ltac1 h [(x1, v1)] PAll None (AsIdent newH)) in
+  tac h x1 v1 newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "at" "*" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 newH |- espec_ltac1 h [(x1, v1)] PAll None (AsAuto newH)) in
+  tac h x1 v1 ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "at" "*" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 levars |- espec_ltac1 h [(x1, v1)] PAll (Some levars) AsNone) in
+  tac h x1 v1 levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "at" "*" :=
+  let tac := ltac2:(h x1 v1 levars |- espec_ltac1 h [(x1, v1)] PAll (Some levars) AsNone) in
+  tac h x1 v1 levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "at" "*" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 levars newH |- espec_ltac1 h [(x1, v1)] PAll (Some levars) (AsIdent newH)) in
+  tac h x1 v1 levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "at" "*" "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 levars newH |- espec_ltac1 h [(x1, v1)] PAll (Some levars) (AsIdent newH)) in
+  tac h x1 v1 levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "at" "*" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 levars newH |- espec_ltac1 h [(x1, v1)] PAll (Some levars) (AsAuto newH)) in
+  tac h x1 v1 levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "at" "*" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 levars newH |- espec_ltac1 h [(x1, v1)] PAll (Some levars) (AsAuto newH)) in
+  tac h x1 v1 levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "until" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 li |- espec_ltac1 h [(x1, v1)] (PUntil li) None AsNone) in
+  tac h x1 v1 li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "until" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 li newH |- espec_ltac1 h [(x1, v1)] (PUntil li) None (AsIdent newH)) in
+  tac h x1 v1 li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "until" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 li newH |- espec_ltac1 h [(x1, v1)] (PUntil li) None (AsAuto newH)) in
+  tac h x1 v1 li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 li levars |- espec_ltac1 h [(x1, v1)] (PUntil li) (Some levars) AsNone) in
+  tac h x1 v1 li levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 levars li |- espec_ltac1 h [(x1, v1)] (PUntil li) (Some levars) AsNone) in
+  tac h x1 v1 levars li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 li levars newH |- espec_ltac1 h [(x1, v1)] (PUntil li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 li levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 levars li newH |- espec_ltac1 h [(x1, v1)] (PUntil li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 levars li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 li levars newH |- espec_ltac1 h [(x1, v1)] (PUntil li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 li levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 levars li newH |- espec_ltac1 h [(x1, v1)] (PUntil li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 levars li ident:(newH).
+
+(* especialize, 2 instantiation(s) *)
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" :=
+  let tac := ltac2:(h x1 v1 x2 v2 |- espec_ltac1 h [(x1, v1); (x2, v2)] PNone None AsNone) in
+  tac h x1 v1 x2 v2.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 newH |- espec_ltac1 h [(x1, v1); (x2, v2)] PNone None (AsIdent newH)) in
+  tac h x1 v1 x2 v2 newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 newH |- espec_ltac1 h [(x1, v1); (x2, v2)] PNone None (AsAuto newH)) in
+  tac h x1 v1 x2 v2 ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 levars |- espec_ltac1 h [(x1, v1); (x2, v2)] PNone (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2)] PNone (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2)] PNone (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "at" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 li |- espec_ltac1 h [(x1, v1); (x2, v2)] (PAt li) None AsNone) in
+  tac h x1 v1 x2 v2 li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "at" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 li newH |- espec_ltac1 h [(x1, v1); (x2, v2)] (PAt li) None (AsIdent newH)) in
+  tac h x1 v1 x2 v2 li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "at" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 li newH |- espec_ltac1 h [(x1, v1); (x2, v2)] (PAt li) None (AsAuto newH)) in
+  tac h x1 v1 x2 v2 li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 li levars |- espec_ltac1 h [(x1, v1); (x2, v2)] (PAt li) (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 li levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 levars li |- espec_ltac1 h [(x1, v1); (x2, v2)] (PAt li) (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 levars li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 li levars newH |- espec_ltac1 h [(x1, v1); (x2, v2)] (PAt li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 li levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 levars li newH |- espec_ltac1 h [(x1, v1); (x2, v2)] (PAt li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 levars li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 li levars newH |- espec_ltac1 h [(x1, v1); (x2, v2)] (PAt li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 li levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 levars li newH |- espec_ltac1 h [(x1, v1); (x2, v2)] (PAt li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 levars li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "at" "*" :=
+  let tac := ltac2:(h x1 v1 x2 v2 |- espec_ltac1 h [(x1, v1); (x2, v2)] PAll None AsNone) in
+  tac h x1 v1 x2 v2.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "at" "*" "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 newH |- espec_ltac1 h [(x1, v1); (x2, v2)] PAll None (AsIdent newH)) in
+  tac h x1 v1 x2 v2 newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "at" "*" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 newH |- espec_ltac1 h [(x1, v1); (x2, v2)] PAll None (AsAuto newH)) in
+  tac h x1 v1 x2 v2 ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "at" "*" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 levars |- espec_ltac1 h [(x1, v1); (x2, v2)] PAll (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "at" "*" :=
+  let tac := ltac2:(h x1 v1 x2 v2 levars |- espec_ltac1 h [(x1, v1); (x2, v2)] PAll (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "at" "*" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2)] PAll (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "at" "*" "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2)] PAll (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "at" "*" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2)] PAll (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "at" "*" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2)] PAll (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "until" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 li |- espec_ltac1 h [(x1, v1); (x2, v2)] (PUntil li) None AsNone) in
+  tac h x1 v1 x2 v2 li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "until" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 li newH |- espec_ltac1 h [(x1, v1); (x2, v2)] (PUntil li) None (AsIdent newH)) in
+  tac h x1 v1 x2 v2 li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "until" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 li newH |- espec_ltac1 h [(x1, v1); (x2, v2)] (PUntil li) None (AsAuto newH)) in
+  tac h x1 v1 x2 v2 li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 li levars |- espec_ltac1 h [(x1, v1); (x2, v2)] (PUntil li) (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 li levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 levars li |- espec_ltac1 h [(x1, v1); (x2, v2)] (PUntil li) (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 levars li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 li levars newH |- espec_ltac1 h [(x1, v1); (x2, v2)] (PUntil li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 li levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 levars li newH |- espec_ltac1 h [(x1, v1); (x2, v2)] (PUntil li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 levars li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 li levars newH |- espec_ltac1 h [(x1, v1); (x2, v2)] (PUntil li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 li levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 levars li newH |- espec_ltac1 h [(x1, v1); (x2, v2)] (PUntil li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 levars li ident:(newH).
+
+(* especialize, 3 instantiation(s) *)
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] PNone None AsNone) in
+  tac h x1 v1 x2 v2 x3 v3.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] PNone None (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] PNone None (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 levars |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] PNone (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] PNone (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] PNone (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "at" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 li |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PAt li) None AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "at" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PAt li) None (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "at" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PAt li) None (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 li levars |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PAt li) (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 li levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 levars li |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PAt li) (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 levars li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 li levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PAt li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 li levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 levars li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PAt li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 levars li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 li levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PAt li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 li levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 levars li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PAt li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 levars li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "at" "*" :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] PAll None AsNone) in
+  tac h x1 v1 x2 v2 x3 v3.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "at" "*" "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] PAll None (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "at" "*" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] PAll None (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "at" "*" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 levars |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] PAll (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "at" "*" :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 levars |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] PAll (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "at" "*" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] PAll (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "at" "*" "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] PAll (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "at" "*" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] PAll (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "at" "*" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] PAll (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "until" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 li |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PUntil li) None AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "until" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PUntil li) None (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "until" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PUntil li) None (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 li levars |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PUntil li) (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 li levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 levars li |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PUntil li) (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 levars li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 li levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PUntil li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 li levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 levars li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PUntil li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 levars li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 li levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PUntil li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 li levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 levars li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3)] (PUntil li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 levars li ident:(newH).
+
+(* especialize, 4 instantiation(s) *)
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] PNone None AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] PNone None (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] PNone None (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 levars |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] PNone (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] PNone (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] PNone (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "at" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 li |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PAt li) None AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "at" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PAt li) None (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "at" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PAt li) None (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 li levars |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PAt li) (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 li levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 levars li |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PAt li) (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 levars li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 li levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PAt li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 li levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 levars li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PAt li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 levars li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 li levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PAt li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 li levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 levars li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PAt li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 levars li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "at" "*" :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] PAll None AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "at" "*" "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] PAll None (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "at" "*" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] PAll None (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "at" "*" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 levars |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] PAll (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "at" "*" :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 levars |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] PAll (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "at" "*" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] PAll (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "at" "*" "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] PAll (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "at" "*" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] PAll (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "at" "*" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] PAll (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "until" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 li |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PUntil li) None AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "until" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PUntil li) None (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "until" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PUntil li) None (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 li levars |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PUntil li) (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 li levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 levars li |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PUntil li) (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 levars li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 li levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PUntil li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 li levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 levars li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PUntil li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 levars li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 li levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PUntil li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 li levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 levars li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4)] (PUntil li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 levars li ident:(newH).
+
+(* especialize, 5 instantiation(s) *)
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] PNone None AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] PNone None (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] PNone None (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] PNone (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] PNone (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] PNone (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "at" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PAt li) None AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "at" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PAt li) None (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "at" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PAt li) None (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li levars |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PAt li) (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars li |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PAt li) (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PAt li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PAt li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "at" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PAt li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "at" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PAt li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "at" "*" :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] PAll None AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "at" "*" "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] PAll None (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "at" "*" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] PAll None (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "at" "*" "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] PAll (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "at" "*" :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] PAll (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "at" "*" "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] PAll (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "at" "*" "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] PAll (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "at" "*" "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] PAll (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "at" "*" "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] PAll (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "until" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PUntil li) None AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "until" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PUntil li) None (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "until" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PUntil li) None (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li levars |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PUntil li) (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li levars.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars li |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PUntil li) (Some levars) AsNone) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars li.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PUntil li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li levars newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") "as" ident(newH) :=
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PUntil li) (Some levars) (AsIdent newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars li newH.
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "until" ne_integer_list_sep(li,",") "with" ne_ident_list_sep(levars,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li levars newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PUntil li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 li levars ident:(newH).
+
+Tactic Notation "especialize" constr(h) "(" ident(x1) ":=" lconstr(v1) ")" "(" ident(x2) ":=" lconstr(v2) ")" "(" ident(x3) ":=" lconstr(v3) ")" "(" ident(x4) ":=" lconstr(v4) ")" "(" ident(x5) ":=" lconstr(v5) ")" "with" ne_ident_list_sep(levars,",") "until" ne_integer_list_sep(li,",") "as" "?" :=
+  let newH := gen_hyp_name h in
+  let tac := ltac2:(h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars li newH |- espec_ltac1 h [(x1, v1); (x2, v2); (x3, v3); (x4, v4); (x5, v5)] (PUntil li) (Some levars) (AsAuto newH)) in
+  tac h x1 v1 x2 v2 x3 v3 x4 v4 x5 v5 levars li ident:(newH).
 (* END GENERATED NOTATIONS *)

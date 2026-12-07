@@ -61,6 +61,29 @@ same name, each occurrence of the name after `with` targets the next one.
 Variables not listed remain quantified in the subgoals and in the
 specialized hypothesis.
 
+### Instantiate Variables Directly
+
+```rocq
+especialize H (x:=7).
+especialize H (x:=7) (y:=f 3) at 2,3 with z,t.
+especialize H (x:=7) until 2 as H2.
+assert premise 2 of H (x:=7) with z as h.
+```
+
+Up to 5 instantiations `(name:=term)` can be given right after the
+hypothesis. They are applied first, as by `specialize H with (x:=7) (y:=f 3)`,
+so they follow the same rules:
+
+- the terms are typed in the current context, without knowing the type of
+  the variable: write `(y:=3%Z)` if `y : Z`;
+- they cannot mention the other quantified variables of `H`;
+- `(x:=_)` is not accepted: use `with x` instead.
+
+Premise numbers (`at`, `until`, `assert premise`) always refer to `H` as it
+is written. If a named premise is instantiated directly, e.g.
+`(hyp:=proof)`, it can no longer be used with `at`, and the following
+premises keep their numbers.
+
 ### Work On A Copy
 
 ```rocq
