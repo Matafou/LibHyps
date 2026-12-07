@@ -2,12 +2,15 @@
 
 - `assert premise` is now defined in `Especialize.v` (the module
   `LibHyps.AssertPremise` is kept, it only re-exports
-  `LibHyps.Especialize`). Its behaviour is unchanged, including the
-  `on_cited_vars` and `dont_quantif_unused` settings, except that:
-  - the variables after `with` can be given in any order;
-  - errors are reported with explicit messages;
-  - `as ?` is accepted (the name is `H_prem_`);
-  - direct instantiations `(x:=v)` are accepted, as for `especialize`.
+  `LibHyps.Especialize`).
+- Incompatibility: `with x,y` now has the same meaning for
+  `assert premise` as for `especialize`: `x` and `y` become evars, the
+  other variables stay quantified (they are dropped if they do not occur
+  in the new goal). The settings `on_cited_vars` and
+  `dont_quantif_unused` are removed.
+- `assert premise`: the variables after `with` can be given in any
+  order, errors are reported with explicit messages, `as ?` is accepted
+  (the name is `H_prem_`), and so are direct instantiations `(x:=v)`.
 - `especialize H (x:=v) (y:=w) ...` instantiates variables directly (up
   to 5).
 - `especialize`: the variables after `with` can be given in any order.

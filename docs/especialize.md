@@ -137,32 +137,25 @@ With `assert premise i -> j -> n of H`, the new goal has the `n`-th premise
 of `H` as conclusion, and the `i`-th and `j`-th ones as premises (the
 numbers must be increasing). The other premises are dropped.
 
-The variables of `H` occurring in the new goal are handled as follows:
+As for `especialize`, the variables listed after `with` become existential
+variables and the other ones stay quantified. Variables that do not occur in
+the new goal are dropped. Direct instantiations `(x:=v)` work as for
+`especialize`. `as ?` names the new hypothesis `H_prem_`.
 
-- by default, the variables listed after `with` stay quantified and the
-  other ones become existential variables;
-- after `Ltac2 Set on_cited_vars := Evarize.`, it is the opposite: the
-  variables listed after `with` become existential variables and the other
-  ones stay quantified, like with `especialize`. Variables that occur
-  nowhere are then dropped, unless `Ltac2 Set dont_quantif_unused := false.`
-
-Variables not occurring in the new goal are dropped (unless they are listed
-after `with` in the default mode). Direct instantiations `(x:=v)` work as
-for `especialize`. `as ?` names the new hypothesis `H_prem_`.
-
-Example (default mode):
+Example:
 
 ```rocq
 Lemma example_assert_premise :
   forall x : nat,
-    (forall u v : nat, v = 0 -> u = v -> x = x) -> True.
+    (forall u v : nat, v = 0 -> u + v = u -> x = x) -> True.
 Proof.
   intros x H.
-  assert premise 1 -> 2 of H with v as h.
-  (* goal: forall v : nat, v = 0 -> ?u = v *)
-  - intros v h_v0.
+  assert premise 1 -> 2 of H as h.
+  (* goal: forall u v : nat, v = 0 -> u + v = u
+     (with "with v": forall u : nat, ?v = 0 -> u + ?v = u) *)
+  - intros u v h_v0.
     rewrite h_v0.
-    reflexivity.
+    symmetry. apply plus_n_O.
   - exact I.
 Qed.
 ```

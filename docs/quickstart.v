@@ -76,7 +76,7 @@ Lemma demo_assert_premise :
     (forall u v : nat, v = 0 -> u = v -> x = x) -> True.
 Proof.
   intros x H.
-  assert premise 2 of H as h_uv. (* goal: ?u = ?v *)
+  assert premise 2 of H with u,v as h_uv. (* goal: ?u = ?v *)
   - exact (eq_refl 0). (* instantiates ?u and ?v *)
   - exact I.
 Qed.

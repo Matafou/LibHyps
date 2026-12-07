@@ -40,16 +40,16 @@ Proof.
 Abort.
 
 (* Quick demo of "assert premise". Same idea as especialize but:
-   - only creates (one) subgoal without specialize the hypothesis
-   - by default evarize variables occuring in the sugoal. *)
+   - only creates (one) subgoal without specializing the hypothesis
+   - variables not occurring in the subgoal are dropped. *)
 Lemma demo_assert_premise: forall x y z:nat,
     forall  t : nat, (forall u v, v+t = 1 -> u+1 = 1 -> u = v -> v+x = z+y) -> True.
 Proof.
   intros x y z t H.
-  assert premise 2 of H. (* Creates one subgoal. Creates an evar for
-                            variables appearing in the subgoal *)
+  assert premise 2 of H. (* Creates one subgoal. Variables appearing in
+                            the subgoal are quantified. *)
   Undo 1.
-  assert premise 2 of H with u. (* quantifies u instead instead of evarize it. *)
+  assert premise 2 of H with u. (* u becomes an evar, as with especialize. *)
   Undo.
   assert premise 1 -> 2 of H with u,v. (* the subgoal has a premise *)
   Undo.

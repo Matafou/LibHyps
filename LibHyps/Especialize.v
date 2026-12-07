@@ -413,26 +413,14 @@ Local Ltac2 check_premise_numbers (li:int list) : unit :=
    "assert premise i -> j -> n of H with x,y as h" asserts a new
    subgoal h whose type is built from the type of H: its conclusion is
    the n-th premise of H, its premises are the i-th and j-th premises
-   of H, and each variable of H before the n-th premise is either
-   quantified, turned into an evar or dropped. H is not modified. *)
-
-(* What to do with the variables cited after "with":
-   - Quantify (default): they stay quantified, the other ones become
-     evars (or are dropped if they do not occur in the result);
-   - Evarize: they become evars, the other ones stay quantified. *)
-Ltac2 Type when_cited := [ Evarize | Quantify ].
-Ltac2 mutable on_cited_vars := Quantify.
-
-(* In Evarize mode, drop the variables that are not cited and do not
-   occur in the result instead of quantifying them. *)
-Ltac2 mutable dont_quantif_unused := true.
+   of H. As for especialize, the variables x,y become evars, the other
+   ones stay quantified, or are dropped if they do not occur in the
+   result. H is not modified. *)
 
 (* What to do with each binder of H, up to the n-th premise. *)
 Local Ltac2 Type prem_action := [
-  | QForce           (* variable: quantified *)
-  | QOpt             (* variable: quantified if it occurs in the result *)
-  | EForce (ident)   (* variable: evar *)
-  | EOpt (ident)     (* variable: evar if it occurs in the result *)
+  | Quant            (* variable: quantified if it occurs in the result *)
+  | Evar (ident)     (* variable: evar *)
   | PKeep            (* premise: kept as a premise of the result *)
   | PDrop            (* premise: dropped *)
   | PFinal           (* premise: the conclusion of the result *)
@@ -466,14 +454,11 @@ Local Ltac2 plan_premise (cited:ident list) (kept:int list) (final:int) (tel:bin
               | Some x => remove_ident x names
               | None => None
               end in
-            let x := match b.(bname) with Some x => x | None => @x end in
             match by_name with
             | Some names' =>
-                (match on_cited_vars with Quantify => QForce | Evarize => EForce x end)
-                :: go tel' names'
-            | None =>
-                (match on_cited_vars with Quantify => EOpt x | Evarize => QOpt end)
-                :: go tel' names
+                let x := match b.(bname) with Some x => x | None => @x end in
+                Evar x :: go tel' names'
+            | None => Quant :: go tel' names
             end
         end
     end in
@@ -494,13 +479,11 @@ Local Ltac2 rec build_premise (t:constr) (acts:prem_action list) : constr * iden
           let keep m := (Unsafe.make (Prod bnd r), m :: marks) in
           let drop () := (Unsafe.liftn -1 1 r, marks) in
           match a with
-          | QForce => keep None
-          | QOpt => if Bool.or used (Bool.neg dont_quantif_unused) then keep None else drop ()
-          | EForce x =>
+          | Quant => if used then keep None else drop ()
+          | Evar x =>
               if used then keep (Some x)
               else (printf "Warning: assert premise: %I does not occur in the result, no evar is created." x;
                     drop ())
-          | EOpt x => if used then keep (Some x) else drop ()
           | PKeep => keep None
           | PDrop => drop ()
           | PFinal => invalid_arg "build_premise"
